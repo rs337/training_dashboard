@@ -16,6 +16,71 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
   data sources. Pitch for the trainer friend does not need Garmin: coach sets sessions, client logs them.
 - Not pushed yet / local only: check `git status` and `git log origin/main..` before assuming GitHub is current.
 
+## Next up: multi-user brief (start of the next session)
+
+**Goal (user's words):** a friend signs up, sets their own race goal(s); the user (acting as coach) edits their weekly
+plan for them, or tells them what to put in; the friend connects their own Garmin Connect. Later the same for a
+personal-trainer friend and his clients. Garmin is "nice to have": a coach setting sessions and a client logging
+them must work without it.
+
+**Decide first (ask the user, these shape the schema):**
+1. Who may edit what? Proposal: coach edits the plan, athlete edits actuals/notes; athlete can also edit own plan if
+   they have no coach. Show "edited by coach" so changes are never silent.
+2. Invite-only (coach sends a link) or open sign-up? Invite-only is much safer for health data and needs no spam
+   defences. Password reset can be a coach-generated link until email is set up.
+3. Is the user one coach with a few friends, or does the trainer need his own client list too (a coach is then just a
+   user who may be linked to several athletes)?
+4. Where does it live for other people? See hosting below.
+5. Which Garmin route? See below. This is the only item with a real external dependency.
+
+**Data model sketch (schema v4, back the DB up first, as every migration does):**
+- `users(id, email, name, password_hash, role)`, `coach_athlete(coach_id, athlete_id)`, `invites(token, coach_id, expires)`.
+- `user_id` on `races`, `plan_weeks`, `plan_days`, `activities`. Current primary keys are single-user:
+  `plan_weeks(week_start)` and `plan_days(week_start, dow)` must become `(user_id, week_start...)`. `meta` is a global
+  key/value table holding per-user things (`plan_start`, `last_sync_date`, `last_sync_error`): split into a per-user table.
+- Manual activities use a global negative id counter; fine, but scope every query by `user_id`.
+- Every function in `plan.py`/`stats.py`/`garmin.py` and every route takes a bare connection today; thread a
+  `user_id` through them (or a small per-user context object) rather than sprinkling `WHERE user_id` ad hoc.
+- Auth: replace `app/auth.py` (single shared password) with per-user login, hashed passwords (argon2 or bcrypt),
+  signed sessions, CSRF protection for POSTs, and a permission check helper ("may X view/edit Y's data?").
+- **Highest-risk bug class: one user seeing another's data.** Write cross-user isolation tests for every route
+  before anything is exposed to anyone else. The existing 106 tests are the base to extend.
+- Coach UI: client list, "view as client", edit that client's plan, day/week comments for feedback.
+
+**Garmin: what the research found (Nov 2026):**
+- Garmin's *Personal API key* is free and official, but its terms say it is "for your personal use only" and may not
+  be shared with or given to a third party; Garmin's FAQ says it is not for apps serving multiple users. So friends
+  pasting their key into this app is against Garmin's terms. It is fine for the user's own data in his own copy.
+- Official route for other users is the Garmin Connect Developer Program, *Starter* tier: apply via Garmin's form
+  (typically 1-4 weeks, approval at Garmin's discretion; marketed as open to "individual developers and startups" but
+  the access form says businesses/organisations: ask). Push-only (data arrives after the user connects, no
+  history), user-capacity "limited" (reportedly 1,000). Its Training API can also push planned workouts to the
+  user's watch, which fits "coach edits the plan" later.
+- Strava: new apps can connect 10 athletes with no review (self-upgrade in the API settings); beyond that, Strava
+  reviews the app. The user's Garmin already syncs to Strava, so this works for the friends circle right now.
+- Unofficial `garminconnect` login needs each user's real Garmin password and is rate-limited from cloud IPs: do not
+  offer it to other people.
+- Recommended order: manual logging + FIT/GPX upload (no approvals) -> Strava OAuth -> apply for Garmin Starter in
+  parallel (it has lead time, so apply early) -> Garmin official API when approved.
+
+**Hosting (free first, decide with the user):**
+- Today: Mac + Tailscale. Friends can be invited to the tailnet (free plan has a small user cap) as a stopgap, but
+  the Mac must stay on, and Tailscale Funnel would expose the Mac publicly (not recommended).
+- Railway Free has one 0.5 GB volume (fits SQLite) and sleeps when idle; Render Free loses its disk on restart;
+  Fly.io and Koyeb have no free tier for new accounts; Neon gives free Postgres. Moving to Postgres is worth
+  considering once there are many users: SQLite plus Litestream/backups also works at this scale.
+- Whatever is chosen needs: HTTPS, `DASHBOARD_PASSWORD` replaced by per-user login, backups tested by restoring,
+  and secrets only in env vars (never in the repo).
+
+**Privacy and business (cannot be skipped once other people's data is stored):**
+- Heart rate and training data count as health data under GDPR (the user is in Dublin): privacy policy, consent,
+  export and delete-my-data, and the coach's own obligations if the trainer uses it with paying clients.
+- A trainer charging clients makes it commercial: Garmin Business tier and Strava review both apply.
+
+**Smaller items worth folding in:** PWA manifest so it installs on the phone's home screen; swap "Refresh from Garmin"
+for a generic "Sync" once there are several sources; week templates and bulk edits (a coach will want
+"copy this block to every client"); target paces and ramp-rate warnings (see Not built yet).
+
 ## Run it
 
 ```
