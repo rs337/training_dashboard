@@ -18,9 +18,9 @@ from pathlib import Path
 from garminconnect import Garmin
 
 from .classify import category_for
-from .db import connect, get_meta, init_db, set_meta
+from .db import OWNER_ID, connect, get_meta, init_db, set_meta
 
-TOKEN_DIR = Path.home() / ".garminconnect"  # outside the repo on purpose
+TOKEN_DIR = Path.home() / ".garminconnect"  # outside the repo on purpose. This is the OWNER's Garmin login.
 OVERLAP_DAYS = 7  # re-fetch recent days so edits made in Garmin Connect are picked up
 _SYNC_LOCK = threading.Lock()  # the button, page-open check and background loop share one sync at a time
 
@@ -29,18 +29,46 @@ class GarminAuthError(Exception):
     """No usable cached login. Fix: run `uv run python -m app.garmin login`."""
 
 
-def client_from_cache() -> Garmin:
+def token_dir(uid: int) -> Path:
+    """Where a user's cached Garmin login lives. The original ~/.garminconnect is the owner's; nobody else shares it."""
+    if uid == OWNER_ID:
+        return TOKEN_DIR
+    return TOKEN_DIR.with_name(TOKEN_DIR.name + "-users") / str(uid)
+
+
+def connected_users() -> list[int]:
+    """Users with a cached Garmin login: the only ones the background sync visits."""
+    with connect() as conn:
+        ids = [r["id"] for r in conn.execute("SELECT id FROM users ORDER BY id")]
+    return [uid for uid in ids if _has_tokens(token_dir(uid))]
+
+
+def _has_tokens(path: Path) -> bool:
+    return path.is_dir() and any(path.iterdir())
+
+
+def client_from_cache(uid: int) -> Garmin:
+    path = token_dir(uid)
+    if not _has_tokens(path):  # never fall back to someone else's login, and never try a password login here
+        raise GarminAuthError(
+            "Garmin login expired or missing. In a terminal run: uv run python -m app.garmin login"
+            if uid == OWNER_ID
+            else "Garmin is not connected for this account."
+        )
     api = Garmin()
     try:
-        api.login(str(TOKEN_DIR))
+        api.login(str(path))
     except Exception as exc:  # noqa: BLE001 - library raises several types
         raise GarminAuthError(
             "Garmin login expired or missing. In a terminal run: uv run python -m app.garmin login"
+            if uid == OWNER_ID
+            else "Garmin login expired for this account."
         ) from exc
     return api
 
 
 def login_interactive() -> Garmin:
+    """One-off command-line login. Caches tokens for the OWNER only (the unofficial login is personal)."""
     TOKEN_DIR.mkdir(mode=0o700, exist_ok=True)
     email = input("Garmin email: ").strip()
     password = getpass.getpass("Garmin password: ")
@@ -54,33 +82,33 @@ def login_interactive() -> Garmin:
     return api
 
 
-def _plan_start(conn: sqlite3.Connection) -> date:
-    row = conn.execute("SELECT MIN(week_start) AS d FROM plan_weeks").fetchone()
+def _plan_start(conn: sqlite3.Connection, uid: int) -> date:
+    row = conn.execute("SELECT MIN(week_start) AS d FROM plan_weeks WHERE user_id = ?", (uid,)).fetchone()
     return date.fromisoformat(row["d"]) if row and row["d"] else date.today() - timedelta(days=28)
 
 
-def sync(conn: sqlite3.Connection, api: Garmin | None = None) -> dict:
-    """Pull activities from Garmin and upsert them. Manual fields are never overwritten."""
-    api = api or client_from_cache()
-    last = get_meta(conn, "last_sync_date")
+def sync(conn: sqlite3.Connection, uid: int, api: Garmin | None = None) -> dict:
+    """Pull one user's activities from Garmin and upsert them. Manual fields are never overwritten."""
+    api = api or client_from_cache(uid)
+    last = get_meta(conn, uid, "last_sync_date")
     if last:
         since = min(date.fromisoformat(last) - timedelta(days=OVERLAP_DAYS), date.today())
     else:
-        since = _plan_start(conn) - timedelta(days=14)  # a little history before the plan
+        since = _plan_start(conn, uid) - timedelta(days=14)  # a little history before the plan
     since = max(since, date(2000, 1, 1))
     today = date.today()
 
     activities = api.get_activities_by_date(since.isoformat(), today.isoformat())
-    before = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
+    before = conn.execute("SELECT COUNT(*) FROM activities WHERE user_id = ?", (uid,)).fetchone()[0]
     for a in activities:
         type_key = (a.get("activityType") or {}).get("typeKey", "other")
         start_local = a["startTimeLocal"]
         conn.execute(
             """
-            INSERT INTO activities(id, start_local, day, type_key, name, distance_m,
+            INSERT INTO activities(user_id, id, start_local, day, type_key, name, distance_m,
                                    duration_s, avg_hr, category, raw_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(user_id, id) DO UPDATE SET
                 start_local = excluded.start_local, day = excluded.day,
                 type_key = excluded.type_key, name = excluded.name,
                 distance_m = excluded.distance_m, duration_s = excluded.duration_s,
@@ -88,6 +116,7 @@ def sync(conn: sqlite3.Connection, api: Garmin | None = None) -> dict:
                 raw_json = excluded.raw_json
             """,
             (
+                uid,
                 a["activityId"],
                 start_local,
                 start_local[:10],
@@ -100,16 +129,16 @@ def sync(conn: sqlite3.Connection, api: Garmin | None = None) -> dict:
                 json.dumps(a),
             ),
         )
-    after = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
-    set_meta(conn, "last_sync_date", today.isoformat())
-    set_meta(conn, "last_sync_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    after = conn.execute("SELECT COUNT(*) FROM activities WHERE user_id = ?", (uid,)).fetchone()[0]
+    set_meta(conn, uid, "last_sync_date", today.isoformat())
+    set_meta(conn, uid, "last_sync_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
     return {"fetched": len(activities), "new": after - before, "since": since.isoformat()}
 
 
-def run_sync() -> dict:
-    """Sync with its own connection, one at a time. Used by the button, page-open check and background loop.
+def run_sync(uid: int) -> dict:
+    """Sync one user with its own connection, one at a time. Used by the button, page-open check and background loop.
 
-    Records the outcome in meta ('last_sync_error') so the UI can show a banner when the login has expired.
+    Records the outcome in that user's meta ('last_sync_error') so the UI can show a banner when the login has expired.
     Returns {"skipped": "busy"} if another sync is already running.
     """
     if not _SYNC_LOCK.acquire(blocking=False):
@@ -117,14 +146,14 @@ def run_sync() -> dict:
     conn = connect()
     try:
         try:
-            result = sync(conn)
-            set_meta(conn, "last_sync_error", "")
+            result = sync(conn, uid)
+            set_meta(conn, uid, "last_sync_error", "")
             conn.commit()
             return result
         except Exception as exc:  # noqa: BLE001
             conn.rollback()
             message = str(exc) if isinstance(exc, GarminAuthError) else f"Sync failed: {type(exc).__name__}: {exc}"
-            set_meta(conn, "last_sync_error", message)
+            set_meta(conn, uid, "last_sync_error", message)
             conn.commit()
             raise
     finally:
@@ -145,11 +174,11 @@ def main() -> None:
     init_db()
     if args.command == "sync":
         with connect() as conn:
-            print(sync(conn))
+            print(sync(conn, OWNER_ID))
         return
 
     since = args.since or (date.today() - timedelta(days=14)).isoformat()
-    api = client_from_cache()
+    api = client_from_cache(OWNER_ID)
     for a in sorted(api.get_activities_by_date(since, date.today().isoformat()), key=lambda x: x["startTimeLocal"]):
         km = (a.get("distance") or 0) / 1000
         print(f"{a['startTimeLocal'][:16]}  {a['activityType']['typeKey']:<24}{km:6.2f} km  {a.get('activityName', '')}")

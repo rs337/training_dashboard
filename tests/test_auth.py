@@ -113,9 +113,9 @@ def test_forged_and_malformed_cookies_are_rejected(client, secured):
 
 
 def test_expired_token_is_rejected(secured):
-    old = auth.make_token(now=time.time() - (auth.SESSION_DAYS + 1) * 86400)
+    old = auth.make_token(1, now=time.time() - (auth.SESSION_DAYS + 1) * 86400)
     assert not auth.valid_token(old)
-    assert auth.valid_token(auth.make_token())
+    assert auth.valid_token(auth.make_token(1))
 
 
 def test_changing_the_password_logs_everyone_out(client, secured, monkeypatch):
@@ -126,7 +126,7 @@ def test_changing_the_password_logs_everyone_out(client, secured, monkeypatch):
 
 
 def test_session_secret_overrides_the_derived_key(secured, monkeypatch):
-    token = auth.make_token()
+    token = auth.make_token(1)
     monkeypatch.setenv("SESSION_SECRET", "something else")
     assert not auth.valid_token(token)
 

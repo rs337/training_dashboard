@@ -16,7 +16,7 @@ from datetime import date, timedelta
 
 import openpyxl
 
-from .db import ROOT, blank_days, connect, init_db
+from .db import OWNER_ID, ROOT, blank_days, connect, init_db
 
 TEMPLATE = ROOT / "plan-template.xlsx"
 FIRST_ROW, LAST_ROW = 7, 28
@@ -28,7 +28,7 @@ def _formula_date(value: object) -> date | None:
     return date(*map(int, match.groups())) if match else None
 
 
-def import_plan(conn: sqlite3.Connection) -> None:
+def import_plan(conn: sqlite3.Connection, uid: int) -> None:
     ws = openpyxl.load_workbook(TEMPLATE).active
 
     first_monday = _formula_date(ws[f"A{FIRST_ROW}"].value)
@@ -38,35 +38,36 @@ def import_plan(conn: sqlite3.Connection) -> None:
     for i, row in enumerate(range(FIRST_ROW, LAST_ROW + 1)):
         week_start = (first_monday + timedelta(days=7 * i)).isoformat()
         conn.execute(
-            "INSERT INTO plan_weeks(week_start, week_no, phase) VALUES(?,?,?)",
-            (week_start, i + 1, ws[f"J{row}"].value or ""),
+            "INSERT INTO plan_weeks(user_id, week_start, week_no, phase) VALUES(?,?,?,?)",
+            (uid, week_start, i + 1, ws[f"J{row}"].value or ""),
         )
-        blank_days(conn, week_start)
+        blank_days(conn, uid, week_start)
 
     # Race names from the header cells, dates from their =...DATE(y,m,d) formulas.
     for name_cell, date_cell in (("A2", "A3"), ("D2", "D3")):
         race_date = _formula_date(ws[date_cell].value)
         if race_date:
             conn.execute(
-                "INSERT INTO races(name, race_date) VALUES(?,?)",
-                (str(ws[name_cell].value).title(), race_date.isoformat()),
+                "INSERT INTO races(user_id, name, race_date) VALUES(?,?,?)",
+                (uid, str(ws[name_cell].value).title(), race_date.isoformat()),
             )
 
 
-def maybe_import(conn: sqlite3.Connection) -> None:
-    has_plan = conn.execute("SELECT COUNT(*) FROM plan_weeks").fetchone()[0]
+def maybe_import(conn: sqlite3.Connection, uid: int = OWNER_ID) -> None:
+    """Seed the owner's empty plan from the spreadsheet. Only ever the owner: other accounts start blank."""
+    has_plan = conn.execute("SELECT COUNT(*) FROM plan_weeks WHERE user_id = ?", (uid,)).fetchone()[0]
     if not has_plan and TEMPLATE.exists():
-        import_plan(conn)
+        import_plan(conn, uid)
 
 
 def main() -> None:
     init_db()
     with connect() as conn:
         if "--reset" in sys.argv:
-            for table in ("plan_days", "plan_weeks", "races"):
-                conn.execute(f"DELETE FROM {table}")
+            for table in ("plan_days", "plan_weeks", "races"):  # the owner's only: never anyone else's
+                conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (OWNER_ID,))
         maybe_import(conn)
-        weeks = conn.execute("SELECT COUNT(*) FROM plan_weeks").fetchone()[0]
+        weeks = conn.execute("SELECT COUNT(*) FROM plan_weeks WHERE user_id = ?", (OWNER_ID,)).fetchone()[0]
     print(f"Plan has {weeks} weeks.")
 
 

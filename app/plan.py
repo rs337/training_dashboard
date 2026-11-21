@@ -22,8 +22,8 @@ def monday(d: date) -> date:
     return d - timedelta(days=d.weekday())
 
 
-def races(conn: sqlite3.Connection) -> list[dict]:
-    return [dict(r) for r in conn.execute("SELECT * FROM races ORDER BY race_date, id")]
+def races(conn: sqlite3.Connection, uid: int) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM races WHERE user_id = ? ORDER BY race_date, id", (uid,))]
 
 
 def end_race(all_races: list[dict]) -> dict | None:
@@ -32,45 +32,47 @@ def end_race(all_races: list[dict]) -> dict | None:
     return max(pool, key=lambda r: r["race_date"]) if pool else None
 
 
-def plan_start(conn: sqlite3.Connection) -> date | None:
-    stored = get_meta(conn, "plan_start")
+def plan_start(conn: sqlite3.Connection, uid: int) -> date | None:
+    stored = get_meta(conn, uid, "plan_start")
     if stored:
         return monday(date.fromisoformat(stored))
-    row = conn.execute("SELECT MIN(week_start) AS m FROM plan_weeks").fetchone()
+    row = conn.execute("SELECT MIN(week_start) AS m FROM plan_weeks WHERE user_id = ?", (uid,)).fetchone()
     return date.fromisoformat(row["m"]) if row and row["m"] else None
 
 
-def _week_is_empty(conn: sqlite3.Connection, week_start: str) -> bool:
+def _week_is_empty(conn: sqlite3.Connection, uid: int, week_start: str) -> bool:
     """Nothing the user planned. A day holding only a known race's auto-filled 'Race' doesn't count."""
     start = date.fromisoformat(week_start)
-    race_days = {r["race_date"] for r in conn.execute("SELECT race_date FROM races")}
-    for day in conn.execute("SELECT * FROM plan_days WHERE week_start = ?", (week_start,)):
+    race_days = {r["race_date"] for r in conn.execute("SELECT race_date FROM races WHERE user_id = ?", (uid,))}
+    for day in conn.execute("SELECT * FROM plan_days WHERE user_id = ? AND week_start = ?", (uid, week_start)):
         if day["kind"] == "rest" and not day["distance_km"] and not day["note"] and not day["strength_focus"]:
             continue
         day_date = (start + timedelta(days=day["dow"])).isoformat()
         if day["kind"] == "race" and day_date in race_days and not day["strength_focus"]:
             continue
         return False
-    notes = conn.execute("SELECT notes FROM plan_weeks WHERE week_start = ?", (week_start,)).fetchone()
+    notes = conn.execute(
+        "SELECT notes FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, week_start)
+    ).fetchone()
     return not (notes and notes["notes"])
 
 
-def plan_range(conn: sqlite3.Connection) -> tuple[date, date]:
+def plan_range(conn: sqlite3.Connection, uid: int) -> tuple[date, date]:
     """(first Monday, last Monday) the plan should cover."""
-    start = plan_start(conn) or monday(date.today())
-    target = end_race(races(conn))
+    start = plan_start(conn, uid) or monday(date.today())
+    target = end_race(races(conn, uid))
     if target:
         end = monday(date.fromisoformat(target["race_date"]))
     else:
-        row = conn.execute("SELECT MAX(week_start) AS m FROM plan_weeks").fetchone()
+        row = conn.execute("SELECT MAX(week_start) AS m FROM plan_weeks WHERE user_id = ?", (uid,)).fetchone()
         end = date.fromisoformat(row["m"]) if row and row["m"] else start
     return start, max(start, end)
 
 
-def sync_weeks(conn: sqlite3.Connection) -> dict:
+def sync_weeks(conn: sqlite3.Connection, uid: int) -> dict:
     """Make the set of weeks match the plan range. Returns a summary for the UI."""
-    start, end = plan_range(conn)
-    set_meta(conn, "plan_start", start.isoformat())
+    start, end = plan_range(conn, uid)
+    set_meta(conn, uid, "plan_start", start.isoformat())
 
     wanted = []
     d = start
@@ -80,36 +82,41 @@ def sync_weeks(conn: sqlite3.Connection) -> dict:
 
     for week_start in wanted:
         conn.execute(
-            "INSERT OR IGNORE INTO plan_weeks(week_start, week_no, phase, notes) VALUES(?, 0, '', '')",
-            (week_start,),
+            "INSERT OR IGNORE INTO plan_weeks(user_id, week_start, week_no, phase, notes) VALUES(?, ?, 0, '', '')",
+            (uid, week_start),
         )
-        blank_days(conn, week_start)
+        blank_days(conn, uid, week_start)
 
     kept_outside = 0
-    for row in conn.execute("SELECT week_start FROM plan_weeks").fetchall():
+    for row in conn.execute("SELECT week_start FROM plan_weeks WHERE user_id = ?", (uid,)).fetchall():
         if row["week_start"] in wanted:
             continue
-        if _week_is_empty(conn, row["week_start"]):
-            conn.execute("DELETE FROM plan_days WHERE week_start = ?", (row["week_start"],))
-            conn.execute("DELETE FROM plan_weeks WHERE week_start = ?", (row["week_start"],))
+        if _week_is_empty(conn, uid, row["week_start"]):
+            conn.execute("DELETE FROM plan_days WHERE user_id = ? AND week_start = ?", (uid, row["week_start"]))
+            conn.execute("DELETE FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, row["week_start"]))
         else:
             kept_outside += 1
 
-    for number, row in enumerate(conn.execute("SELECT week_start FROM plan_weeks ORDER BY week_start").fetchall(), 1):
-        conn.execute("UPDATE plan_weeks SET week_no = ? WHERE week_start = ?", (number, row["week_start"]))
+    for number, row in enumerate(
+        conn.execute("SELECT week_start FROM plan_weeks WHERE user_id = ? ORDER BY week_start", (uid,)).fetchall(), 1
+    ):
+        conn.execute(
+            "UPDATE plan_weeks SET week_no = ? WHERE user_id = ? AND week_start = ?", (number, uid, row["week_start"])
+        )
 
     return {"start": start, "end": end, "weeks": len(wanted), "kept_outside": kept_outside}
 
 
-def apply_race_day(conn: sqlite3.Connection, race_id: int, old_distance: float | None = None) -> None:
+def apply_race_day(conn: sqlite3.Connection, uid: int, race_id: int, old_distance: float | None = None) -> None:
     """Put the race on its day in the weekly plan (without clobbering a day you've planned)."""
-    race = conn.execute("SELECT * FROM races WHERE id = ?", (race_id,)).fetchone()
+    race = conn.execute("SELECT * FROM races WHERE id = ? AND user_id = ?", (race_id, uid)).fetchone()
     if race is None:
         return
     race_day = date.fromisoformat(race["race_date"])
     week_start = monday(race_day).isoformat()
     day = conn.execute(
-        "SELECT * FROM plan_days WHERE week_start = ? AND dow = ?", (week_start, race_day.weekday())
+        "SELECT * FROM plan_days WHERE user_id = ? AND week_start = ? AND dow = ?",
+        (uid, week_start, race_day.weekday()),
     ).fetchone()
     if day is None:
         return  # race is outside the weeks we keep (can't happen for the end race)
@@ -119,27 +126,27 @@ def apply_race_day(conn: sqlite3.Connection, race_id: int, old_distance: float |
     if free or auto_set:
         conn.execute(
             "UPDATE plan_days SET kind = 'race', distance_km = ?, note = CASE WHEN note = '' OR ? THEN ? ELSE note END "
-            "WHERE week_start = ? AND dow = ?",
-            (distance, 1 if auto_set else 0, race["name"], week_start, race_day.weekday()),
+            "WHERE user_id = ? AND week_start = ? AND dow = ?",
+            (distance, 1 if auto_set else 0, race["name"], uid, week_start, race_day.weekday()),
         )
 
 
-def clear_race_day(conn: sqlite3.Connection, race_date: str) -> None:
+def clear_race_day(conn: sqlite3.Connection, uid: int, race_date: str) -> None:
     """A race left this date: turn its day back into Rest (unless another race is still there)."""
-    if conn.execute("SELECT 1 FROM races WHERE race_date = ?", (race_date,)).fetchone():
+    if conn.execute("SELECT 1 FROM races WHERE user_id = ? AND race_date = ?", (uid, race_date)).fetchone():
         return
     d = date.fromisoformat(race_date)
     conn.execute(
         "UPDATE plan_days SET kind = 'rest', distance_km = 0, note = '' "
-        "WHERE week_start = ? AND dow = ? AND kind = 'race'",
-        (monday(d).isoformat(), d.weekday()),
+        "WHERE user_id = ? AND week_start = ? AND dow = ? AND kind = 'race'",
+        (uid, monday(d).isoformat(), d.weekday()),
     )
 
 
-def outside_range_with_plan(conn: sqlite3.Connection) -> int:
-    start, end = plan_range(conn)
+def outside_range_with_plan(conn: sqlite3.Connection, uid: int) -> int:
+    start, end = plan_range(conn, uid)
     return sum(
         1
-        for row in conn.execute("SELECT week_start FROM plan_weeks")
-        if not (start <= date.fromisoformat(row["week_start"]) <= end) and not _week_is_empty(conn, row["week_start"])
+        for row in conn.execute("SELECT week_start FROM plan_weeks WHERE user_id = ?", (uid,))
+        if not (start <= date.fromisoformat(row["week_start"]) <= end) and not _week_is_empty(conn, uid, row["week_start"])
     )

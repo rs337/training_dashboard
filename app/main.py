@@ -8,15 +8,16 @@ import os
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import auth, garmin, plan, planimport, stats
 from .classify import CATEGORIES, KIND_LABEL, NO_DISTANCE_KINDS, PLAN_KINDS, STRENGTH_FOCUS, category_for
-from .db import blank_days, connect, get_meta, init_db
+from .db import OWNER_ID, blank_days, connect, get_meta, init_db, set_meta
 
 HERE = Path(__file__).resolve().parent
 
@@ -24,22 +25,27 @@ HERE = Path(__file__).resolve().parent
 SYNC_INTERVAL_MIN = int(os.environ.get("SYNC_INTERVAL_MIN", "30"))
 STALE_AFTER_MIN = 10  # opening a page triggers a quiet sync if the last one is older than this
 
+UserId = Annotated[int, Depends(auth.current_user_id)]  # whose data a route works on: from the session, never the request
 
-def _minutes_since_sync(conn) -> float | None:
-    last = get_meta(conn, "last_sync_at")
+
+def _minutes_since_sync(conn, uid: int) -> float | None:
+    last = get_meta(conn, uid, "last_sync_at")
     if not last:
         return None
     return (datetime.now() - datetime.strptime(last, "%Y-%m-%d %H:%M")).total_seconds() / 60
 
 
 async def _sync_loop() -> None:
+    """Sync every user who has a Garmin login cached (today that is only the owner)."""
     with connect() as conn:
-        age = _minutes_since_sync(conn)
+        ages = [_minutes_since_sync(conn, uid) for uid in garmin.connected_users()]
+    age = None if not ages or None in ages else min(ages)
     wait = 5.0 if age is None else max(5.0, (SYNC_INTERVAL_MIN - age) * 60)
     while True:
         await asyncio.sleep(wait)
-        with suppress(Exception):  # failures are recorded in meta and shown as a banner
-            await asyncio.to_thread(garmin.run_sync)
+        for uid in await asyncio.to_thread(garmin.connected_users):
+            with suppress(Exception):  # failures are recorded in meta and shown as a banner
+                await asyncio.to_thread(garmin.run_sync, uid)
         wait = SYNC_INTERVAL_MIN * 60
 
 
@@ -105,12 +111,15 @@ templates.env.globals.update(
 
 
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
+    uid = request.state.user_id
     with connect() as conn:
-        age = _minutes_since_sync(conn)
-        ctx.setdefault("last_sync_at", get_meta(conn, "last_sync_at"))
-        ctx.setdefault("sync_error", get_meta(conn, "last_sync_error") or "")
+        age = _minutes_since_sync(conn, uid)
+        ctx.setdefault("last_sync_at", get_meta(conn, uid, "last_sync_at"))
+        ctx.setdefault("sync_error", get_meta(conn, uid, "last_sync_error") or "")
         this_week = plan.monday(date.today()).isoformat()  # the phone tab bar links straight to it
-        if not conn.execute("SELECT 1 FROM plan_weeks WHERE week_start = ?", (this_week,)).fetchone():
+        if not conn.execute(
+            "SELECT 1 FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, this_week)
+        ).fetchone():
             this_week = None
         ctx.setdefault("this_week", this_week)
     ctx.setdefault("sync_stale", age is None or age > STALE_AFTER_MIN)
@@ -167,7 +176,7 @@ def login(request: Request, password: str = Form(""), next: str = Form("/")):
         auth.record_failure(request)
         return _login_page(request, next, "Wrong password.", 401)
     auth.clear_failures(request)
-    return auth.login_redirect(request, next)
+    return auth.login_redirect(request, next, OWNER_ID)  # for now the shared password signs in as the owner
 
 
 @app.post("/logout")
@@ -183,11 +192,11 @@ def healthz():
 
 # ---- pages -------------------------------------------------------------------
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request):
+def dashboard(request: Request, uid: UserId):
     today = date.today()
     with connect() as conn:
-        weeks = stats.build_weeks(conn)
-        races = [dict(r) for r in conn.execute("SELECT * FROM races ORDER BY race_date, id")]
+        weeks = stats.build_weeks(conn, uid)
+        races = [dict(r) for r in conn.execute("SELECT * FROM races WHERE user_id = ? ORDER BY race_date, id", (uid,))]
     for race in races:
         race["date"] = date.fromisoformat(race["race_date"])
         race["days_to_go"] = (race["date"] - today).days
@@ -204,9 +213,9 @@ def dashboard(request: Request):
 
 
 @app.get("/week/{week_start}", response_class=HTMLResponse)
-def week_page(request: Request, week_start: str):
+def week_page(request: Request, week_start: str, uid: UserId):
     with connect() as conn:
-        weeks = stats.build_weeks(conn)
+        weeks = stats.build_weeks(conn, uid)
     week = _week_or_404(weeks, week_start)
     idx = weeks.index(week)
     return render(
@@ -219,25 +228,25 @@ def week_page(request: Request, week_start: str):
 
 
 @app.get("/activities", response_class=HTMLResponse)
-def activities_page(request: Request, category: str = ""):
+def activities_page(request: Request, uid: UserId, category: str = ""):
     with connect() as conn:
-        rows = [stats._enrich(r) for r in conn.execute(stats.ACTIVITIES_SQL + " ORDER BY start_local DESC")]
+        rows = [stats._enrich(r) for r in conn.execute(stats.ACTIVITIES_SQL + " ORDER BY start_local DESC", (uid,))]
     if category in CATEGORIES:
         rows = [r for r in rows if r["category"] == category]
     return render(request, "activities.html", activities=rows, category=category)
 
 
 @app.get("/races", response_class=HTMLResponse)
-def races_page(request: Request):
+def races_page(request: Request, uid: UserId):
     today = date.today()
     with connect() as conn:
-        rows = plan.races(conn)
-        start, end = plan.plan_range(conn)
+        rows = plan.races(conn, uid)
+        start, end = plan.plan_range(conn, uid)
         info = {
             "start": start,
             "end": end,
             "weeks": (end - start).days // 7 + 1,
-            "outside_with_plan": plan.outside_range_with_plan(conn),
+            "outside_with_plan": plan.outside_range_with_plan(conn, uid),
         }
         target = plan.end_race(rows)
     for race in rows:
@@ -249,10 +258,10 @@ def races_page(request: Request):
 
 # ---- sync --------------------------------------------------------------------
 @app.post("/refresh")
-def refresh():
-    """The Refresh button: pull the latest activities from Garmin Connect."""
+def refresh(uid: UserId):
+    """The Refresh button: pull the latest activities from Garmin Connect (for the signed-in user only)."""
     try:
-        result = garmin.run_sync()
+        result = garmin.run_sync(uid)
     except garmin.GarminAuthError as exc:
         return HTMLResponse(f'<span class="sync-msg error">{exc}</span>')
     except Exception as exc:  # noqa: BLE001 - surface anything else to the user
@@ -263,10 +272,10 @@ def refresh():
 
 
 @app.post("/sync")
-def sync_quietly():
+def sync_quietly(uid: UserId):
     """Called by the page itself when data looks stale. JSON so the page can decide whether to reload."""
     try:
-        result = garmin.run_sync()
+        result = garmin.run_sync(uid)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **result}
@@ -279,6 +288,7 @@ def _clean_priority(value: str) -> str:
 
 @app.post("/races")
 def add_race(
+    uid: UserId,
     name: str = Form(...),
     race_date: str = Form(...),
     distance_km: str = Form(""),
@@ -289,18 +299,19 @@ def add_race(
     day = _parse_date(race_date)
     with connect() as conn:
         race_id = conn.execute(
-            "INSERT INTO races(name, race_date, distance_km, priority, goal_time, notes) VALUES(?,?,?,?,?,?)",
-            (name.strip() or "Race", day.isoformat(), _parse_float(distance_km), _clean_priority(priority),
+            "INSERT INTO races(user_id, name, race_date, distance_km, priority, goal_time, notes) VALUES(?,?,?,?,?,?,?)",
+            (uid, name.strip() or "Race", day.isoformat(), _parse_float(distance_km), _clean_priority(priority),
              goal_time.strip(), notes.strip()),
         ).lastrowid
-        plan.sync_weeks(conn)
-        plan.apply_race_day(conn, race_id)
+        plan.sync_weeks(conn, uid)
+        plan.apply_race_day(conn, uid, race_id)
     return RedirectResponse("/races", status_code=303)
 
 
 @app.post("/races/{race_id}")
 def update_race(
     race_id: int,
+    uid: UserId,
     name: str = Form(...),
     race_date: str = Form(...),
     distance_km: str = Form(""),
@@ -310,54 +321,52 @@ def update_race(
 ):
     day = _parse_date(race_date)
     with connect() as conn:
-        old = conn.execute("SELECT * FROM races WHERE id = ?", (race_id,)).fetchone()
+        old = conn.execute("SELECT * FROM races WHERE id = ? AND user_id = ?", (race_id, uid)).fetchone()
         if old is None:
             raise HTTPException(404)
         conn.execute(
-            "UPDATE races SET name = ?, race_date = ?, distance_km = ?, priority = ?, goal_time = ?, notes = ? WHERE id = ?",
+            "UPDATE races SET name = ?, race_date = ?, distance_km = ?, priority = ?, goal_time = ?, notes = ? "
+            "WHERE id = ? AND user_id = ?",
             (name.strip() or "Race", day.isoformat(), _parse_float(distance_km), _clean_priority(priority),
-             goal_time.strip(), notes.strip(), race_id),
+             goal_time.strip(), notes.strip(), race_id, uid),
         )
         if old["race_date"] != day.isoformat():
-            plan.clear_race_day(conn, old["race_date"])
-        plan.sync_weeks(conn)
-        plan.apply_race_day(conn, race_id, old_distance=old["distance_km"])
+            plan.clear_race_day(conn, uid, old["race_date"])
+        plan.sync_weeks(conn, uid)
+        plan.apply_race_day(conn, uid, race_id, old_distance=old["distance_km"])
     return _refresh()
 
 
 @app.post("/races/{race_id}/delete")
-def delete_race(race_id: int):
+def delete_race(race_id: int, uid: UserId):
     with connect() as conn:
-        old = conn.execute("SELECT * FROM races WHERE id = ?", (race_id,)).fetchone()
+        old = conn.execute("SELECT * FROM races WHERE id = ? AND user_id = ?", (race_id, uid)).fetchone()
         if old is None:
             raise HTTPException(404)
-        conn.execute("DELETE FROM races WHERE id = ?", (race_id,))
-        plan.clear_race_day(conn, old["race_date"])
-        plan.sync_weeks(conn)
+        conn.execute("DELETE FROM races WHERE id = ? AND user_id = ?", (race_id, uid))
+        plan.clear_race_day(conn, uid, old["race_date"])
+        plan.sync_weeks(conn, uid)
     return _refresh()
 
 
 @app.post("/plan/settings")
-def plan_settings(plan_start: str = Form(...)):
+def plan_settings(uid: UserId, plan_start: str = Form(...)):
     start = plan.monday(_parse_date(plan_start))
     with connect() as conn:
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('plan_start', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (start.isoformat(),),
-        )
-        plan.sync_weeks(conn)
-        for race in plan.races(conn):  # races that just came into range get their day filled in
-            plan.apply_race_day(conn, race["id"])
+        set_meta(conn, uid, "plan_start", start.isoformat())
+        plan.sync_weeks(conn, uid)
+        for race in plan.races(conn, uid):  # races that just came into range get their day filled in
+            plan.apply_race_day(conn, uid, race["id"])
     return _refresh()
 
 
 # ---- weekly plan editing --------------------------------------------------------
 @app.post("/week/{week_start}/meta")
-def save_week_meta(week_start: str, phase: str = Form(""), notes: str = Form("")):
+def save_week_meta(week_start: str, uid: UserId, phase: str = Form(""), notes: str = Form("")):
     with connect() as conn:
         conn.execute(
-            "UPDATE plan_weeks SET phase = ?, notes = ? WHERE week_start = ?",
-            (phase.strip(), notes.strip(), week_start),
+            "UPDATE plan_weeks SET phase = ?, notes = ? WHERE user_id = ? AND week_start = ?",
+            (phase.strip(), notes.strip(), uid, week_start),
         )
     return Response(status_code=204)
 
@@ -367,6 +376,7 @@ def save_day(
     request: Request,
     week_start: str,
     dow: int,
+    uid: UserId,
     kind: str = Form("rest"),
     distance_km: str = Form(""),
     note: str = Form(""),
@@ -382,12 +392,12 @@ def save_day(
     with connect() as conn:
         updated = conn.execute(
             "UPDATE plan_days SET kind = ?, distance_km = ?, note = ?, strength_focus = ? "
-            "WHERE week_start = ? AND dow = ?",
-            (kind, distance, note.strip(), strength_focus if strength_focus in STRENGTH_FOCUS else "", week_start, dow),
+            "WHERE user_id = ? AND week_start = ? AND dow = ?",
+            (kind, distance, note.strip(), strength_focus if strength_focus in STRENGTH_FOCUS else "", uid, week_start, dow),
         ).rowcount
         if not updated:
             raise HTTPException(404)
-        weeks = stats.build_weeks(conn)
+        weeks = stats.build_weeks(conn, uid)
     week = _week_or_404(weeks, week_start)
     response = templates.TemplateResponse(
         request, "_day_update.html", {"w": week, "day": week["days"][dow], "today": date.today()}
@@ -398,7 +408,7 @@ def save_day(
 
 
 @app.post("/week/{week_start}/swap")
-def swap_days(week_start: str, a: int = Form(...), b: int = Form(...)):
+def swap_days(week_start: str, uid: UserId, a: int = Form(...), b: int = Form(...)):
     """Drag one planned day onto another: their workouts trade places (or the workout moves to a rest day)."""
     if not (0 <= a <= 6 and 0 <= b <= 6) or a == b:
         raise HTTPException(422, "Pick two different days")
@@ -406,46 +416,57 @@ def swap_days(week_start: str, a: int = Form(...), b: int = Form(...)):
     with connect() as conn:
         rows = {
             r["dow"]: r
-            for r in conn.execute("SELECT * FROM plan_days WHERE week_start = ? AND dow IN (?, ?)", (week_start, a, b))
+            for r in conn.execute(
+                "SELECT * FROM plan_days WHERE user_id = ? AND week_start = ? AND dow IN (?, ?)", (uid, week_start, a, b)
+            )
         }
         if len(rows) != 2:
             raise HTTPException(404)
         for target, source in ((a, b), (b, a)):
             conn.execute(
-                "UPDATE plan_days SET kind = ?, distance_km = ?, note = ?, strength_focus = ? WHERE week_start = ? AND dow = ?",
-                (*(rows[source][f] for f in fields), week_start, target),
+                "UPDATE plan_days SET kind = ?, distance_km = ?, note = ?, strength_focus = ? "
+                "WHERE user_id = ? AND week_start = ? AND dow = ?",
+                (*(rows[source][f] for f in fields), uid, week_start, target),
             )
     return _refresh()
 
 
 @app.post("/week/{week_start}/copy-previous")
-def copy_previous(week_start: str):
+def copy_previous(week_start: str, uid: UserId):
     """Fill this week with last week's plan (types, distances, notes, strength)."""
     previous = (date.fromisoformat(week_start) - timedelta(days=7)).isoformat()
     with connect() as conn:
-        if not conn.execute("SELECT 1 FROM plan_weeks WHERE week_start = ?", (previous,)).fetchone():
+        def has(week: str) -> bool:
+            return bool(conn.execute(
+                "SELECT 1 FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, week)
+            ).fetchone())
+
+        if not has(week_start):
+            raise HTTPException(404, "No such plan week")
+        if not has(previous):
             raise HTTPException(404, "There is no previous week to copy")
-        blank_days(conn, week_start)
+        blank_days(conn, uid, week_start)
         conn.execute(
             """
             UPDATE plan_days SET
-              kind           = (SELECT p.kind           FROM plan_days p WHERE p.week_start = ? AND p.dow = plan_days.dow),
-              distance_km    = (SELECT p.distance_km    FROM plan_days p WHERE p.week_start = ? AND p.dow = plan_days.dow),
-              note           = (SELECT p.note           FROM plan_days p WHERE p.week_start = ? AND p.dow = plan_days.dow),
-              strength_focus = (SELECT p.strength_focus FROM plan_days p WHERE p.week_start = ? AND p.dow = plan_days.dow)
-            WHERE week_start = ?
+              kind           = (SELECT p.kind           FROM plan_days p WHERE p.user_id = :u AND p.week_start = :prev AND p.dow = plan_days.dow),
+              distance_km    = (SELECT p.distance_km    FROM plan_days p WHERE p.user_id = :u AND p.week_start = :prev AND p.dow = plan_days.dow),
+              note           = (SELECT p.note           FROM plan_days p WHERE p.user_id = :u AND p.week_start = :prev AND p.dow = plan_days.dow),
+              strength_focus = (SELECT p.strength_focus FROM plan_days p WHERE p.user_id = :u AND p.week_start = :prev AND p.dow = plan_days.dow)
+            WHERE user_id = :u AND week_start = :week
             """,
-            (previous, previous, previous, previous, week_start),
+            {"u": uid, "prev": previous, "week": week_start},
         )
     return _refresh()
 
 
 @app.post("/week/{week_start}/clear")
-def clear_week(week_start: str):
+def clear_week(week_start: str, uid: UserId):
     with connect() as conn:
         conn.execute(
-            "UPDATE plan_days SET kind = 'rest', distance_km = 0, note = '', strength_focus = '' WHERE week_start = ?",
-            (week_start,),
+            "UPDATE plan_days SET kind = 'rest', distance_km = 0, note = '', strength_focus = '' "
+            "WHERE user_id = ? AND week_start = ?",
+            (uid, week_start),
         )
     return _refresh()
 
@@ -457,6 +478,7 @@ MANUAL_TYPES = {"run": "running", "strength": "strength_training", "other": "oth
 @app.post("/week/{week_start}/manual")
 def add_manual_activity(
     week_start: str,
+    uid: UserId,
     day: str = Form(...),
     kind: str = Form("run"),
     distance_km: str = Form(""),
@@ -474,14 +496,15 @@ def add_manual_activity(
     type_key = MANUAL_TYPES[kind]
     km, mins, hr = _parse_float(distance_km) or 0.0, _parse_float(minutes) or 0.0, _parse_float(avg_hr)
     with connect() as conn:
-        lowest = conn.execute("SELECT COALESCE(MIN(id), 0) AS m FROM activities").fetchone()["m"]
+        lowest = conn.execute("SELECT COALESCE(MIN(id), 0) AS m FROM activities WHERE user_id = ?", (uid,)).fetchone()["m"]
         conn.execute(
             """
-            INSERT INTO activities(id, start_local, day, type_key, name, distance_m, duration_s, avg_hr,
+            INSERT INTO activities(user_id, id, start_local, day, type_key, name, distance_m, duration_s, avg_hr,
                                    category, raw_json, source)
-            VALUES(?,?,?,?,?,?,?,?,?,?, 'manual')
+            VALUES(?,?,?,?,?,?,?,?,?,?,?, 'manual')
             """,
             (
+                uid,
                 min(-1, lowest - 1),
                 f"{when.isoformat()} 12:00:00",
                 when.isoformat(),
@@ -498,39 +521,45 @@ def add_manual_activity(
 
 
 @app.post("/activity/{activity_id}/focus")
-def set_focus(activity_id: int, focus: str = Form("")):
+def set_focus(activity_id: int, uid: UserId, focus: str = Form("")):
     value = focus if focus in STRENGTH_FOCUS else None
     with connect() as conn:
-        conn.execute("UPDATE activities SET strength_focus = ? WHERE id = ?", (value, activity_id))
+        conn.execute(
+            "UPDATE activities SET strength_focus = ? WHERE user_id = ? AND id = ?", (value, uid, activity_id)
+        )
     return Response(status_code=204)
 
 
 @app.post("/activity/{activity_id}/category")
-def set_category(activity_id: int, category: str = Form("")):
+def set_category(activity_id: int, uid: UserId, category: str = Form("")):
     value = category if category in CATEGORIES else None  # '' = back to automatic
     with connect() as conn:
-        conn.execute("UPDATE activities SET category_override = ? WHERE id = ?", (value, activity_id))
+        conn.execute(
+            "UPDATE activities SET category_override = ? WHERE user_id = ? AND id = ?", (value, uid, activity_id)
+        )
     return _refresh()
 
 
 @app.post("/activity/{activity_id}/day")
-def set_activity_day(activity_id: int, day: str = Form("")):
+def set_activity_day(activity_id: int, uid: UserId, day: str = Form("")):
     """Count an activity on a different day (empty = back to the day Garmin recorded)."""
     with connect() as conn:
-        row = conn.execute("SELECT day FROM activities WHERE id = ?", (activity_id,)).fetchone()
+        row = conn.execute("SELECT day FROM activities WHERE user_id = ? AND id = ?", (uid, activity_id)).fetchone()
         if row is None:
             raise HTTPException(404)
         value = _parse_date(day).isoformat() if day.strip() else None
         if value == row["day"]:
             value = None
-        conn.execute("UPDATE activities SET day_override = ? WHERE id = ?", (value, activity_id))
+        conn.execute("UPDATE activities SET day_override = ? WHERE user_id = ? AND id = ?", (value, uid, activity_id))
     return _refresh()
 
 
 @app.post("/activity/{activity_id}/delete")
-def delete_manual_activity(activity_id: int):
+def delete_manual_activity(activity_id: int, uid: UserId):
     with connect() as conn:
-        deleted = conn.execute("DELETE FROM activities WHERE id = ? AND source = 'manual'", (activity_id,)).rowcount
+        deleted = conn.execute(
+            "DELETE FROM activities WHERE user_id = ? AND id = ? AND source = 'manual'", (uid, activity_id)
+        ).rowcount
     if not deleted:
         raise HTTPException(404, "Only manually added activities can be deleted")
     return _refresh()

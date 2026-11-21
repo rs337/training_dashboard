@@ -6,10 +6,24 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
 ## Where we are (20 Nov 2026)
 
 - Works today: plan builder, plan-vs-actual scoring, Garmin sync, races, manual activities, **single-password login**,
-  **phone-friendly layout**, **106 pytest tests**. Code is on GitHub (private): `rs337/training_dashboard`, branch `main`.
+  **phone-friendly layout**, **140 pytest tests**. Code is on GitHub (private): `rs337/training_dashboard`, branch `main`.
 - Reachable from the phone over Tailscale: `https://roberts-macbook-pro.tail8f1a2a.ts.net/` (only the user's own
   devices, anywhere). The app runs on the Mac, so the Mac must be awake and the server running.
-- Still one user, one SQLite file, one Garmin login. The data source is the blocker for friends/clients (the
+- **21 Nov 2026, multi-user step 1 done (local, uncommitted):** schema v4 (`users`, `coach_athlete`, `invites`,
+  `user_meta`; `user_id` in every table and primary key, no DEFAULT), every query/route scoped by the session's user
+  id, session cookie carries a signed user id, Garmin tokens are the owner's only, **140 tests** incl.
+  `tests/test_isolation.py` (checked by deliberately breaking each query's scoping). The live DB is still v3: the
+  migration (with `data/dashboard.pre-v4-backup.db`) runs on the first start of the new code. A manual backup is at
+  `data/dashboard.pre-multiuser-manual-backup.db`. The shared password still signs in as the owner (user 1).
+- Not built yet for multi-user: per-user login (email + password, hash in `users.password_hash`), CSRF on POSTs,
+  invite links (who may invite: a coach invited by the owner must not become the owner's athlete), a permission
+  helper for coach access (a `coach_athlete` row alone grants nothing, tested), coach UI, "edited by coach" marks,
+  manual/FIT upload, privacy/GDPR items. Extend `test_isolation.py` for every new route.
+- Garmin/Strava reading (Nov 2026): Garmin Personal API key may not be given to a third party, even if the athlete
+  pastes their own into the app. Strava's API agreement says a user's data may only be displayed to that user, so a
+  coach seeing an athlete's Strava data needs Strava's written OK (email developers@strava.com). Plan: athlete-entered
+  data first, apply for Garmin Developer Program (Starter), ask Strava about the coach view.
+- Still one real user, one SQLite file, one Garmin login. The data source is the blocker for friends/clients (the
   unofficial Garmin login is personal and breaks from cloud IPs; Garmin's Personal API key is personal-use only and may
   not be shared with other users; Strava allows 10 athletes without review).
 - **Next:** multi-user (accounts, `user_id` on every table, coach-to-client link). Then manual/FIT upload and Strava as
@@ -44,7 +58,7 @@ them must work without it.
 - Auth: replace `app/auth.py` (single shared password) with per-user login, hashed passwords (argon2 or bcrypt),
   signed sessions, CSRF protection for POSTs, and a permission check helper ("may X view/edit Y's data?").
 - **Highest-risk bug class: one user seeing another's data.** Write cross-user isolation tests for every route
-  before anything is exposed to anyone else. The existing 106 tests are the base to extend.
+  before anything is exposed to anyone else. The 140 tests (incl. test_isolation.py) are the base to extend.
 - Coach UI: client list, "view as client", edit that client's plan, day/week comments for feedback.
 
 **Garmin: what the research found (Nov 2026):**
@@ -133,14 +147,17 @@ uv run python -m app.garmin sync               # same as the Refresh button
 
 - `app/main.py`: all routes, template filters, background sync loop. HTMX pattern: inputs autosave via `hx-post`
   with `hx-swap="none"`; actions that change totals return `HX-Refresh: true` (see `_refresh()`).
-- `app/auth.py`: signed-cookie password login middleware (30-day session, 5-failures/5-min throttle). Public paths:
-  `/login`, `/static/*`, `/healthz`. Temporary: the multi-user version replaces it with per-user accounts.
+- `app/auth.py`: signed-cookie login middleware (30-day session `<uid>.<expires>.<sig>`, 5-failures/5-min throttle).
+  Sets `request.state.user_id`; routes take `uid: UserId` (dependency `current_user_id`). Never read a user id from
+  the request body/URL. Public paths: `/login`, `/static/*`, `/healthz`. The shared password signs in as the owner.
 - `tests/`: pytest. `conftest.py` gives each test a temp DB and an empty plan (the xlsx seed is disabled).
-- `app/db.py`: SQLite schema + versioned migrations (`PRAGMA user_version`, now 3). Each migration backs the DB
-  up to `data/dashboard.pre-vN-backup.db` first. Data file `data/dashboard.db` is gitignored.
+- `app/db.py`: SQLite schema + versioned migrations (`PRAGMA user_version`, now 4). Each migration backs the DB
+  up to `data/dashboard.pre-vN-backup.db` first. Every data table has `user_id`; `get_meta/set_meta(conn, uid, ...)`
+  use `user_meta`; `OWNER_ID = 1`. `test_isolation.py` fails if a new table lacks `user_id` and isn't whitelisted. Data file `data/dashboard.db` is gitignored.
 - `app/plan.py`: plan builder (which weeks exist, race-day auto-fill).
 - `app/stats.py`: plan-vs-actual scoring (`build_weeks`, `overview`), pure functions over the DB.
-- `app/garmin.py`: cached-token login, `sync()`, `run_sync()` (lock + records `last_sync_error` in meta).
+- `app/garmin.py`: cached-token login (`token_dir(uid)`: `~/.garminconnect` is the owner's, nobody else may use it),
+  `sync(conn, uid)`, `run_sync(uid)` (lock + records `last_sync_error` in that user's meta).
 - `app/classify.py`: Garmin type -> category (run / strength / extra), planned workout kinds.
 - `app/planimport.py`: seeds weeks/phases/races from `plan-template.xlsx` on an empty DB only. The
   spreadsheet's daily workouts were filler and are deliberately NOT imported.

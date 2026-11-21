@@ -1,11 +1,17 @@
-"""Single-password login for the whole app.
+"""Login and sessions.
 
-Set DASHBOARD_PASSWORD to turn it on (leave it unset for local-only use: auth is then off and a warning is logged).
-Optional: SESSION_SECRET (signing key; defaults to one derived from the password, so changing the password
-logs every browser out) and COOKIE_SECURE=1 (force the Secure flag when TLS is terminated by a proxy).
+Set DASHBOARD_PASSWORD to turn it on (leave it unset for local-only use: auth is then off, a warning is logged, and
+the app acts as the owner account). Optional: SESSION_SECRET (signing key; defaults to one derived from the password,
+so changing the password logs every browser out) and COOKIE_SECURE=1 (force the Secure flag when TLS is terminated
+by a proxy).
 
-Sessions are a signed, expiring cookie, so nothing is stored server-side. This is deliberately temporary:
-the multi-user version replaces it with per-user accounts.
+Sessions are a signed, expiring cookie `<user id>.<expires>.<signature>`; the signature covers the user id, so a
+cookie cannot be edited to become someone else. Nothing is stored server-side. Every request that gets past the
+middleware has `request.state.user_id`, and routes read it through `current_user_id`: that, and nothing the client
+sends, decides whose data a route touches.
+
+Temporary: for now the one shared password signs you in as the owner. Per-user passwords and invites replace it
+(`users.password_hash` is already in the schema).
 """
 
 from __future__ import annotations
@@ -15,10 +21,13 @@ import hmac
 import logging
 import os
 import time
+from contextlib import closing
 from urllib.parse import quote
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
+
+from . import db
 
 log = logging.getLogger("dashboard.auth")
 
@@ -43,24 +52,30 @@ def _key() -> bytes:
     return hashlib.sha256(secret.encode()).digest()
 
 
-def _sign(expires: int) -> str:
-    return hmac.new(_key(), f"v1:{expires}".encode(), hashlib.sha256).hexdigest()
+def _sign(payload: str) -> str:
+    return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def make_token(now: float | None = None) -> str:
+def make_token(user_id: int, now: float | None = None) -> str:
     expires = int((now or time.time()) + SESSION_DAYS * 86400)
-    return f"{expires}.{_sign(expires)}"
+    return f"{user_id}.{expires}.{_sign(f'v2:{user_id}:{expires}')}"
+
+
+def session_user_id(token: str | None, now: float | None = None) -> int | None:
+    """The user a cookie belongs to, or None if it is missing, malformed, forged or expired."""
+    if not token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts[:2]):  # int("²") would raise
+        return None
+    user_text, expires_text, signature = parts
+    if not hmac.compare_digest(signature, _sign(f"v2:{int(user_text)}:{int(expires_text)}")):
+        return None
+    return int(user_text) if int(expires_text) > (now or time.time()) else None
 
 
 def valid_token(token: str | None, now: float | None = None) -> bool:
-    if not token or "." not in token:
-        return False
-    expires_text, signature = token.split(".", 1)
-    if not expires_text.isdigit():
-        return False
-    if not hmac.compare_digest(signature, _sign(int(expires_text))):
-        return False
-    return int(expires_text) > (now or time.time())
+    return session_user_id(token, now) is not None
 
 
 def password_ok(candidate: str) -> bool:
@@ -101,10 +116,10 @@ def reset_throttle() -> None:
 
 
 # ---- cookie + middleware ---------------------------------------------------------------
-def set_session_cookie(request: Request, response: Response) -> None:
+def set_session_cookie(request: Request, response: Response, user_id: int) -> None:
     response.set_cookie(
         COOKIE,
-        make_token(),
+        make_token(user_id),
         max_age=SESSION_DAYS * 86400,
         httponly=True,
         samesite="lax",  # also stops other sites from making the browser POST to us
@@ -116,8 +131,20 @@ def is_public(path: str) -> bool:
     return path == "/login" or any(path.startswith(p) for p in PUBLIC_PREFIXES)
 
 
+def _user_exists(uid: int) -> bool:
+    with closing(db.connect()) as conn:
+        return db.user_exists(conn, uid)
+
+
 async def require_login(request: Request, call_next):
-    if not enabled() or is_public(request.url.path) or valid_token(request.cookies.get(COOKIE)):
+    if is_public(request.url.path):
+        return await call_next(request)
+    if not enabled():
+        request.state.user_id = db.OWNER_ID
+        return await call_next(request)
+    uid = session_user_id(request.cookies.get(COOKIE))
+    if uid is not None and _user_exists(uid):  # a valid cookie for a deleted account is no login
+        request.state.user_id = uid
         return await call_next(request)
     if request.headers.get("HX-Request"):  # htmx: tell it to navigate the whole page
         return Response(status_code=401, headers={"HX-Redirect": "/login"})
@@ -127,9 +154,14 @@ async def require_login(request: Request, call_next):
     return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=303)
 
 
-def login_redirect(request: Request, next_url: str) -> RedirectResponse:
+def current_user_id(request: Request) -> int:
+    """FastAPI dependency: whose data this request is about. Set by `require_login`, never taken from the request."""
+    return request.state.user_id
+
+
+def login_redirect(request: Request, next_url: str, user_id: int) -> RedirectResponse:
     response = RedirectResponse(safe_next(next_url), status_code=303)
-    set_session_cookie(request, response)
+    set_session_cookie(request, response, user_id)
     return response
 
 

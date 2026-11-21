@@ -8,6 +8,7 @@ import pytest
 
 from app import plan, stats
 from app.classify import category_for
+from app.db import OWNER_ID as UID
 from tests.conftest import add_activity
 
 MON = date(2026, 11, 16)  # a Monday
@@ -17,18 +18,20 @@ def make_week(conn, week_start=MON, days=None):
     """days: {dow: (kind, km)} -> plan_weeks + plan_days rows."""
     from app.db import blank_days
 
-    conn.execute("INSERT OR IGNORE INTO plan_weeks(week_start, week_no) VALUES(?, 1)", (week_start.isoformat(),))
-    blank_days(conn, week_start.isoformat())
+    conn.execute(
+        "INSERT OR IGNORE INTO plan_weeks(user_id, week_start, week_no) VALUES(?, ?, 1)", (UID, week_start.isoformat())
+    )
+    blank_days(conn, UID, week_start.isoformat())
     for dow, (kind, km) in (days or {}).items():
         conn.execute(
-            "UPDATE plan_days SET kind = ?, distance_km = ? WHERE week_start = ? AND dow = ?",
-            (kind, km, week_start.isoformat(), dow),
+            "UPDATE plan_days SET kind = ?, distance_km = ? WHERE user_id = ? AND week_start = ? AND dow = ?",
+            (kind, km, UID, week_start.isoformat(), dow),
         )
     conn.commit()
 
 
 def only_week(conn, today):
-    (week,) = stats.build_weeks(conn, today=today)
+    (week,) = stats.build_weeks(conn, UID, today=today)
     return week
 
 
@@ -72,7 +75,7 @@ def test_category_for(type_key, category):
 def test_past_week_on_track(conn):
     make_week(conn, days={1: ("easy", 10), 3: ("tempo", 10), 5: ("long", 20)})
     for i, (day, km) in enumerate([("2026-11-17", 10), ("2026-11-19", 9.5), ("2026-11-21", 20.5)]):
-        add_activity(conn, i + 1, day, km=km)
+        add_activity(conn, UID, i + 1, day, km=km)
     week = only_week(conn, today=date(2026, 11, 30))
     assert week["state"] == "past"
     assert week["planned_total"] == 40
@@ -82,7 +85,7 @@ def test_past_week_on_track(conn):
 
 def test_past_week_behind_with_missed_day(conn):
     make_week(conn, days={1: ("easy", 10), 3: ("tempo", 10)})
-    add_activity(conn, 1, "2026-11-17", km=10)
+    add_activity(conn, UID, 1, "2026-11-17", km=10)
     week = only_week(conn, today=date(2026, 11, 30))
     assert week["status"] == "behind"
     assert [d["status"] for d in week["days"]][3] == "missed"
@@ -91,8 +94,8 @@ def test_past_week_behind_with_missed_day(conn):
 
 def test_current_week_is_compared_to_date_only(conn):
     make_week(conn, days={0: ("easy", 10), 2: ("easy", 10), 5: ("long", 30)})
-    add_activity(conn, 1, "2026-11-16", km=10)
-    add_activity(conn, 2, "2026-11-18", km=10)
+    add_activity(conn, UID, 1, "2026-11-16", km=10)
+    add_activity(conn, UID, 2, "2026-11-18", km=10)
     # Thursday: Saturday's long run hasn't happened yet, so it must not make the week "behind".
     week = only_week(conn, today=date(2026, 11, 19))
     assert week["state"] == "current"
@@ -104,10 +107,10 @@ def test_current_week_is_compared_to_date_only(conn):
 
 def test_today_counts_only_once_a_run_is_logged(conn):
     make_week(conn, days={0: ("easy", 10), 1: ("easy", 10)})
-    add_activity(conn, 1, "2026-11-16", km=10)
+    add_activity(conn, UID, 1, "2026-11-16", km=10)
     tuesday = date(2026, 11, 17)
     assert only_week(conn, tuesday)["basis_planned"] == 10  # today's run not done yet
-    add_activity(conn, 2, "2026-11-17", km=10)
+    add_activity(conn, UID, 2, "2026-11-17", km=10)
     assert only_week(conn, tuesday)["basis_planned"] == 20  # now it is
 
 
@@ -121,7 +124,7 @@ def test_future_week_has_no_status(conn):
 
 def test_week_without_plan_is_not_scored(conn):
     make_week(conn)
-    add_activity(conn, 1, "2026-11-17", km=12)
+    add_activity(conn, UID, 1, "2026-11-17", km=12)
     week = only_week(conn, today=date(2026, 11, 30))
     assert week["has_plan"] is False
     assert week["status"] == "none"
@@ -130,10 +133,10 @@ def test_week_without_plan_is_not_scored(conn):
 
 def test_only_runs_are_scored(conn):
     make_week(conn, days={1: ("easy", 10)})
-    add_activity(conn, 1, "2026-11-17", "running", km=10)
-    add_activity(conn, 2, "2026-11-17", "strength_training", km=0)
-    add_activity(conn, 3, "2026-11-17", "cycling", km=30)
-    add_activity(conn, 4, "2026-11-17", "walking", km=5)
+    add_activity(conn, UID, 1, "2026-11-17", "running", km=10)
+    add_activity(conn, UID, 2, "2026-11-17", "strength_training", km=0)
+    add_activity(conn, UID, 3, "2026-11-17", "cycling", km=30)
+    add_activity(conn, UID, 4, "2026-11-17", "walking", km=5)
     week = only_week(conn, today=date(2026, 11, 30))
     assert week["actual_total"] == pytest.approx(10)
     assert week["strength_count"] == 1
@@ -142,15 +145,15 @@ def test_only_runs_are_scored(conn):
 
 def test_category_override_changes_scoring(conn):
     make_week(conn, days={1: ("easy", 10)})
-    add_activity(conn, 1, "2026-11-17", "treadmill_running", km=10, category_override="extra")
+    add_activity(conn, UID, 1, "2026-11-17", "treadmill_running", km=10, category_override="extra")
     assert only_week(conn, date(2026, 11, 30))["actual_total"] == 0
-    add_activity(conn, 2, "2026-11-17", "cycling", km=10, category_override="run")
+    add_activity(conn, UID, 2, "2026-11-17", "cycling", km=10, category_override="run")
     assert only_week(conn, date(2026, 11, 30))["actual_total"] == pytest.approx(10)
 
 
 def test_day_override_moves_an_activity(conn):
     make_week(conn, days={1: ("easy", 10), 2: ("rest", 0)})
-    add_activity(conn, 1, "2026-11-18", km=10, day_override="2026-11-17")
+    add_activity(conn, UID, 1, "2026-11-18", km=10, day_override="2026-11-17")
     week = only_week(conn, date(2026, 11, 30))
     assert week["days"][1]["run_km"] == pytest.approx(10)
     assert week["days"][2]["run_km"] == 0
@@ -158,7 +161,7 @@ def test_day_override_moves_an_activity(conn):
 
 def test_unplanned_run_is_flagged(conn):
     make_week(conn, days={0: ("easy", 5)})
-    add_activity(conn, 1, "2026-11-20", km=8)
+    add_activity(conn, UID, 1, "2026-11-20", km=8)
     assert only_week(conn, date(2026, 11, 30))["days"][4]["status"] == "unplanned"
 
 
@@ -171,9 +174,9 @@ def test_overview_counts_only_planned_weeks_and_accumulates(conn):
     make_week(conn, MON, {1: ("easy", 10)})
     make_week(conn, date(2026, 11, 23), {})  # unplanned: must not drag the headline down
     make_week(conn, date(2026, 11, 30), {1: ("easy", 10)})  # future
-    add_activity(conn, 1, "2026-11-17", km=10)
-    add_activity(conn, 2, "2026-11-24", km=15)
-    weeks = stats.build_weeks(conn, today=date(2026, 11, 29))  # Sunday: third week hasn't started
+    add_activity(conn, UID, 1, "2026-11-17", km=10)
+    add_activity(conn, UID, 2, "2026-11-24", km=15)
+    weeks = stats.build_weeks(conn, UID, today=date(2026, 11, 29))  # Sunday: third week hasn't started
     overview = stats.overview(weeks)
     assert overview["status"] == "on_track"
     assert overview["planned_to_date"] == 10

@@ -37,16 +37,16 @@ def client(tmp_db):
         yield c
 
 
-def add_activity(conn, id, day, type_key="running", km=10.0, minutes=60.0, category=None, **extra):
-    """Insert an activity row the way sync would."""
+def add_activity(conn, uid, id, day, type_key="running", km=10.0, minutes=60.0, category=None, name=None, **extra):
+    """Insert an activity row for user `uid` the way sync would."""
     from app.classify import category_for
 
     conn.execute(
-        "INSERT INTO activities(id, start_local, day, type_key, name, distance_m, duration_s, category, raw_json, source)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (id, f"{day} 07:00:00", day, type_key, f"act {id}", km * 1000, minutes * 60,
+        "INSERT INTO activities(user_id, id, start_local, day, type_key, name, distance_m, duration_s, category,"
+        " raw_json, source) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (uid, id, f"{day} 07:00:00", day, type_key, name or f"act {id}", km * 1000, minutes * 60,
          category or category_for(type_key), "{}", "manual" if id < 0 else "garmin"),
     )
     for column, value in extra.items():
-        conn.execute(f"UPDATE activities SET {column} = ? WHERE id = ?", (value, id))
+        conn.execute(f"UPDATE activities SET {column} = ? WHERE user_id = ? AND id = ?", (value, uid, id))
     conn.commit()

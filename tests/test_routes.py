@@ -5,6 +5,8 @@ from __future__ import annotations
 from app import db
 from tests.conftest import add_activity
 
+UID = db.OWNER_ID
+
 WEEK = "2026-11-16"
 
 
@@ -176,14 +178,14 @@ def test_manual_activity_validation(client):
 
 
 def test_only_manual_activities_can_be_deleted(client, conn):
-    add_activity(conn, 123, "2026-11-17")
+    add_activity(conn, UID, 123, "2026-11-17")
     assert client.post("/activity/123/delete").status_code == 404
     assert client.post("/activity/-77/delete").status_code == 404
     assert len(rows("SELECT id FROM activities")) == 1
 
 
 def test_category_override_and_reset(client, conn):
-    add_activity(conn, 5, "2026-11-17", "treadmill_running")
+    add_activity(conn, UID, 5, "2026-11-17", "treadmill_running")
     client.post("/activity/5/category", data={"category": "extra"})
     assert rows("SELECT category_override FROM activities WHERE id = 5")[0][0] == "extra"
     client.post("/activity/5/category", data={"category": ""})
@@ -193,7 +195,7 @@ def test_category_override_and_reset(client, conn):
 
 
 def test_strength_focus_on_activity(client, conn):
-    add_activity(conn, 6, "2026-11-17", "strength_training", km=0)
+    add_activity(conn, UID, 6, "2026-11-17", "strength_training", km=0)
     assert client.post("/activity/6/focus", data={"focus": "lower"}).status_code == 204
     assert rows("SELECT strength_focus FROM activities WHERE id = 6")[0][0] == "lower"
     client.post("/activity/6/focus", data={"focus": "nonsense"})
@@ -201,7 +203,7 @@ def test_strength_focus_on_activity(client, conn):
 
 
 def test_activity_day_override(client, conn):
-    add_activity(conn, 7, "2026-11-17")
+    add_activity(conn, UID, 7, "2026-11-17")
     client.post("/activity/7/day", data={"day": "2026-11-18"})
     assert rows("SELECT day_override FROM activities WHERE id = 7")[0][0] == "2026-11-18"
     client.post("/activity/7/day", data={"day": "2026-11-17"})  # same as recorded -> no override
@@ -211,8 +213,8 @@ def test_activity_day_override(client, conn):
 
 
 def test_activities_page_filters_by_category(client, conn):
-    add_activity(conn, 1, "2026-11-17", "running")
-    add_activity(conn, 2, "2026-11-17", "cycling")
+    add_activity(conn, UID, 1, "2026-11-17", "running")
+    add_activity(conn, UID, 2, "2026-11-17", "cycling")
     assert client.get("/activities?category=run").status_code == 200
     assert client.get("/activities?category=bogus").status_code == 200
 
@@ -220,7 +222,7 @@ def test_activities_page_filters_by_category(client, conn):
 def test_dashboard_and_week_pages_render_with_data(client, conn):
     seed_plan(client)
     client.post(f"/week/{WEEK}/day/1", data={"kind": "easy", "distance_km": "10"})
-    add_activity(conn, 1, "2026-11-17", km=10)
+    add_activity(conn, UID, 1, "2026-11-17", km=10)
     assert client.get("/").status_code == 200
     assert client.get(f"/week/{WEEK}").status_code == 200
     assert client.get("/week/1999-01-04").status_code == 404

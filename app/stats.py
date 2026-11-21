@@ -18,8 +18,8 @@ from datetime import date, timedelta
 
 DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 TOLERANCE = 0.10
-# 'eff_day' is the day an activity counts on: Garmin's date unless you moved it.
-ACTIVITIES_SQL = "SELECT *, COALESCE(day_override, day) AS eff_day FROM activities"
+# 'eff_day' is the day an activity counts on: Garmin's date unless you moved it. Takes one parameter: the user id.
+ACTIVITIES_SQL = "SELECT *, COALESCE(day_override, day) AS eff_day FROM activities WHERE user_id = ?"
 BLANK_DAY = {"kind": "rest", "distance_km": 0.0, "note": "", "strength_focus": ""}
 
 
@@ -57,26 +57,26 @@ def _day_status(planned_km: float, run_km: float, d: date, today: date) -> str:
     return {"on_track": "done", "behind": "short", "ahead": "over"}[state]
 
 
-def build_weeks(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:
+def build_weeks(conn: sqlite3.Connection, uid: int, today: date | None = None) -> list[dict]:
     today = today or date.today()
 
     plan_days: dict[str, dict[int, dict]] = defaultdict(dict)
-    for row in conn.execute("SELECT * FROM plan_days"):
+    for row in conn.execute("SELECT * FROM plan_days WHERE user_id = ?", (uid,)):
         plan_days[row["week_start"]][row["dow"]] = dict(row)
 
     by_day: dict[str, list[dict]] = defaultdict(list)
-    for row in conn.execute(ACTIVITIES_SQL + " ORDER BY start_local"):
+    for row in conn.execute(ACTIVITIES_SQL + " ORDER BY start_local", (uid,)):
         by_day[row["eff_day"]].append(_enrich(row))
 
     races_by_week: dict[str, list[dict]] = defaultdict(list)
-    for row in conn.execute("SELECT * FROM races ORDER BY race_date, id"):
+    for row in conn.execute("SELECT * FROM races WHERE user_id = ? ORDER BY race_date, id", (uid,)):
         race_day = date.fromisoformat(row["race_date"])
         races_by_week[(race_day - timedelta(days=race_day.weekday())).isoformat()].append(
             {**dict(row), "date": race_day}
         )
 
     weeks = []
-    for wk in conn.execute("SELECT * FROM plan_weeks ORDER BY week_start"):
+    for wk in conn.execute("SELECT * FROM plan_weeks WHERE user_id = ? ORDER BY week_start", (uid,)):
         start = date.fromisoformat(wk["week_start"])
         end = start + timedelta(days=6)
         state = "future" if start > today else ("current" if today <= end else "past")
