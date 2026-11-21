@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Account · Training{% endblock %}
+
+{% block content %}
+<h1>Account</h1>
+<p>{{ account.name }} · <span class="muted">{{ account.email }}</span></p>
+
+{% if message %}<div class="banner">{{ message }}</div>{% endif %}
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+
+<h2>{{ "Change password" if has_password else "Set your own password" }}</h2>
+{% if not has_password %}
+<p class="muted small">You are still signing in with the shared password. Choose your own now; the shared one will stop working for this account.</p>
+{% endif %}
+<form class="card add-race" method="post" action="/account/password">
+  <label>{{ "Current password" if has_password else "Shared password" }}
+    <input type="password" name="current" autocomplete="current-password" required>
+  </label>
+  <label>New password (at least {{ min_password }} characters)
+    <input type="password" name="new" autocomplete="new-password" minlength="{{ min_password }}" maxlength="200" required>
+  </label>
+  <label>New password again
+    <input type="password" name="confirm" autocomplete="new-password" minlength="{{ min_password }}" maxlength="200" required>
+  </label>
+  <button type="submit">Save password</button>
+</form>
+<p class="muted small">Changing it signs you out on every other device.</p>
+
+<h2>Your coaches</h2>
+{% if coaches %}
+<div class="card">
+  <p class="muted small">These people are linked to your account as your coach.</p>
+  <ul>{% for c in coaches %}<li>{{ c.name }} <span class="muted">· {{ c.email }}</span></li>{% endfor %}</ul>
+</div>
+{% else %}
+<p class="muted">Nobody. Your plan and your activities are yours alone.</p>
+{% endif %}
+{% endblock %}

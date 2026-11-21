@@ -47,6 +47,11 @@ def _has_tokens(path: Path) -> bool:
     return path.is_dir() and any(path.iterdir())
 
 
+def has_login(uid: int) -> bool:
+    """Does this user have a cached Garmin login (so the sync controls make sense for them)?"""
+    return _has_tokens(token_dir(uid))
+
+
 def client_from_cache(uid: int) -> Garmin:
     path = token_dir(uid)
     if not _has_tokens(path):  # never fall back to someone else's login, and never try a password login here

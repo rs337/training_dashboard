@@ -9,14 +9,17 @@ os.environ["SYNC_INTERVAL_MIN"] = "0"  # read at import time: no background Garm
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, db, main, planimport
+from app import auth, db, garmin, main, planimport
 
 
 @pytest.fixture(autouse=True)
 def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(planimport, "TEMPLATE", tmp_path / "no-template.xlsx")  # start with an empty plan
+    monkeypatch.setattr(garmin, "TOKEN_DIR", tmp_path / "garmin-tokens")  # never the real ~/.garminconnect
     monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
+    monkeypatch.delenv("PUBLIC_URL", raising=False)
     monkeypatch.delenv("SESSION_SECRET", raising=False)
     monkeypatch.delenv("COOKIE_SECURE", raising=False)
     auth.reset_throttle()
@@ -50,3 +53,10 @@ def add_activity(conn, uid, id, day, type_key="running", km=10.0, minutes=60.0, 
     for column, value in extra.items():
         conn.execute(f"UPDATE activities SET {column} = ? WHERE user_id = ? AND id = ?", (value, uid, id))
     conn.commit()
+
+
+def connect_garmin(uid):
+    """Pretend this user has a cached Garmin login (a token file in their token directory)."""
+    path = garmin.token_dir(uid)
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "tokens.json").write_text("{}")

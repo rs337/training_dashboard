@@ -19,8 +19,11 @@
       <a href="/">Dashboard</a>
       <a href="/races">Races &amp; plan</a>
       <a href="/activities">Activities</a>
+      {% if is_coach and auth_enabled() %}<a href="/team">Team</a>{% endif %}
+      {% if auth_enabled() %}<a href="/account">Account</a>{% endif %}
     </nav>
     <div class="sync">
+      {% if garmin_connected %}
       <span id="sync-status" class="muted">
         {% if last_sync_at %}Last synced {{ last_sync_at }}{% else %}Never synced{% endif %}
       </span>
@@ -28,17 +31,19 @@
               hx-disabled-elt="this" hx-indicator="#sync-status" aria-label="Refresh from Garmin">
         ⟳<span class="btn-label"> Refresh from Garmin</span>
       </button>
+      {% endif %}
       {% if auth_enabled() %}
       <form method="post" action="/logout" class="inline hide-sm"><button class="secondary" type="submit">Sign out</button></form>
       {% endif %}
     </div>
   </header>
-  {% if sync_error %}
+  {% if sync_error and garmin_connected %}
     <div class="banner error sync-banner">⚠ {{ sync_error }}</div>
   {% endif %}
   <main>
     {% block content %}{% endblock %}
     {% if auth_enabled() %}
+    <p class="muted small show-sm accountlinks">{{ user_name }} · {% if is_coach %}<a href="/team">Team</a> · {% endif %}<a href="/account">Account</a></p>
     <form method="post" action="/logout" class="signout show-sm"><button class="secondary" type="submit">Sign out</button></form>
     {% endif %}
   </main>

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Team · Training{% endblock %}
+
+{% block content %}
+<h1>Team</h1>
+
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+
+{% if new_link %}
+<div class="card">
+  <strong>Invite link created.</strong>
+  <p class="muted small">Send it to the person yourself. It works once and expires in {{ invite_days }} days. This is the only time it is shown.</p>
+  <input class="wide invite-link" readonly value="{{ new_link }}" onclick="this.select()">
+</div>
+{% endif %}
+
+<h2>Invite someone</h2>
+<form class="card add-race" method="post" action="/invites">
+  <label>They will be
+    <select name="kind">
+      <option value="athlete">My athlete (I coach them)</option>
+      {% if is_owner %}
+      <option value="solo">Independent (just tracking their own plan)</option>
+      <option value="coach">A coach (can invite their own athletes)</option>
+      {% endif %}
+    </select>
+  </label>
+  <button type="submit" {{ '' if login_on else 'disabled' }}>Create invite link</button>
+</form>
+{% if not login_on %}<p class="muted small">Login is off, so invites are disabled. Set <code>DASHBOARD_PASSWORD</code> and restart.</p>{% endif %}
+<p class="muted small">
+  Coaches can see who is on their team, but a coach link on its own doesn't show anyone's training data yet.
+</p>
+
+<h2>Your athletes</h2>
+<div class="scroll"><table class="grid stack">
+  <thead><tr><th>Name</th><th>Email</th><th>Joined</th></tr></thead>
+  <tbody>
+  {% for a in athletes %}
+    <tr><td>{{ a.name }}</td><td data-label="Email">{{ a.email }}</td><td data-label="Joined">{{ a.created_at[:10] }}</td></tr>
+  {% else %}
+    <tr><td colspan="3" class="muted">No athletes yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+
+<h2>Invites you've sent</h2>
+<div class="scroll"><table class="grid stack">
+  <thead><tr><th>Type</th><th>Sent</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for i in invites %}
+    <tr>
+      <td>{{ {"athlete": "Athlete", "solo": "Independent", "coach": "Coach"}[i.kind] }}</td>
+      <td data-label="Sent">{{ i.created_at[:10] }}</td>
+      <td data-label="Status">
+        {% if i.status == "used" %}Used by {{ i.used_name or "someone" }}
+        {% elif i.status == "expired" %}Expired
+        {% else %}Waiting · expires {{ i.expires[:10] }}{% endif %}
+      </td>
+      <td>
+        {% if i.status != "used" %}
+        <form method="post" action="/invites/{{ i.id }}/revoke" class="inline"><button class="secondary" type="submit">Withdraw</button></form>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="muted">No invites yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

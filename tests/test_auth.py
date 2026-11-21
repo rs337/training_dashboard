@@ -1,4 +1,4 @@
-"""Single-password login."""
+"""Login, sessions and the brute-force throttle. (Per-user accounts and invites are in test_accounts.py.)"""
 
 from __future__ import annotations
 
@@ -16,8 +16,11 @@ def secured(monkeypatch):
     monkeypatch.setenv("DASHBOARD_PASSWORD", PASSWORD)
 
 
-def sign_in(client, password=PASSWORD, next_url="/"):
-    return client.post("/login", data={"password": password, "next": next_url})
+OWNER_EMAIL = "owner@localhost"
+
+
+def sign_in(client, password=PASSWORD, next_url="/", email=OWNER_EMAIL):
+    return client.post("/login", data={"email": email, "password": password, "next": next_url})
 
 
 # ---- when it's on ---------------------------------------------------------------------
@@ -58,7 +61,7 @@ def test_login_page_never_contains_the_password(client, secured):
 
 def test_wrong_password_is_rejected_without_a_cookie(client, secured):
     r = sign_in(client, "nope")
-    assert r.status_code == 401 and "Wrong password" in r.text
+    assert r.status_code == 401 and "Wrong email or password" in r.text
     assert auth.COOKIE not in r.cookies
     assert client.get("/").status_code == 303
 

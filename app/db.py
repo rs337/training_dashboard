@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS users (
     email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name          TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL DEFAULT '',        -- '' = no password set yet (cannot log in with one)
+    is_coach      INTEGER NOT NULL DEFAULT 0,      -- may invite their own athletes (the owner always may)
+    session_epoch INTEGER NOT NULL DEFAULT 0,      -- bumped on password change: signs out every other device
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -37,9 +39,14 @@ CREATE TABLE IF NOT EXISTS coach_athlete (
 );
 
 -- Invite-only sign-up. Only a hash of the link's token is stored, so a copy of the database cannot be used to sign up.
+-- kind: 'athlete' = the new account becomes coach_id's athlete (any coach may send these);
+--       'solo'    = an independent account, no coach link (owner only);
+--       'coach'   = an independent account that may invite its own athletes (owner only).
 CREATE TABLE IF NOT EXISTS invites (
-    token_hash TEXT PRIMARY KEY,
-    coach_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id         INTEGER PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL DEFAULT 'athlete' CHECK (kind IN ('athlete', 'solo', 'coach')),
+    coach_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- who sent it
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires    TEXT NOT NULL,                      -- 'YYYY-MM-DD HH:MM:SS' UTC
     used_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -180,7 +187,7 @@ def ensure_owner(conn: sqlite3.Connection) -> None:
     if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone():
         return
     conn.execute(
-        "INSERT INTO users(id, email, name) VALUES(?,?,?)",
+        "INSERT INTO users(id, email, name, is_coach) VALUES(?,?,?,1)",
         (OWNER_ID, os.environ.get("OWNER_EMAIL", "owner@localhost").strip().lower(), os.environ.get("OWNER_NAME", "Owner")),
     )
 
@@ -258,7 +265,7 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
         ALTER TABLE activities RENAME TO activities_v3;
         ALTER TABLE meta RENAME TO meta_v3;
         {SCHEMA}
-        INSERT INTO users(id, email, name) VALUES({OWNER_ID}, '__owner__', 'Owner');
+        INSERT INTO users(id, email, name, is_coach) VALUES({OWNER_ID}, '__owner__', 'Owner', 1);
         INSERT INTO races(id, user_id, name, race_date, goal, distance_km, priority, goal_time, notes)
             SELECT id, {OWNER_ID}, name, race_date, goal, distance_km, priority, goal_time, notes FROM races_v3;
         INSERT INTO plan_weeks(user_id, week_start, week_no, phase, notes)

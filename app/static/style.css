@@ -231,3 +231,8 @@ button, select, a, summary { touch-action: manipulation; }
   .acts .c-del { grid-area: del; justify-self: end; }
   .acts .c-focus:not(:has(select)), .acts .c-del:not(:has(button)) { display: none; }
 }
+
+/* accounts / invites */
+input.invite-link { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.card p:first-child { margin-top: 0; }
+.accountlinks { margin: 24px 0 0; }

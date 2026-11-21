@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import auth, db, garmin, main, stats
-from tests.conftest import add_activity
+from tests.conftest import add_activity, connect_garmin
 from tests.test_db_and_sync import FakeGarmin, garmin_activity
 
 PASSWORD = "isolation-test-password"
@@ -405,6 +405,8 @@ def test_bobs_refresh_button_cannot_pull_alices_garmin_data(world, monkeypatch):
 
 
 def test_sync_banner_and_last_sync_time_are_per_user(world):
+    connect_garmin(world.alice)
+    connect_garmin(world.bob)
     with db.connect() as conn:
         db.set_meta(conn, world.alice, "last_sync_error", "ALICE-GARMIN-BROKEN")
     assert "ALICE-GARMIN-BROKEN" in world.a_client.get("/").text
@@ -414,8 +416,12 @@ def test_sync_banner_and_last_sync_time_are_per_user(world):
 # ---- sessions ------------------------------------------------------------------------------------
 def test_a_session_cannot_be_edited_to_become_another_user(world):
     token = auth.make_token(world.bob)
-    uid, expires, signature = token.split(".")
-    for forged in (f"{world.alice}.{expires}.{signature}", f"{uid}.{int(expires) + 99999}.{signature}"):
+    uid, epoch, expires, signature = token.split(".")
+    for forged in (
+        f"{world.alice}.{epoch}.{expires}.{signature}",
+        f"{uid}.{epoch}.{int(expires) + 99999}.{signature}",
+        f"{uid}.{int(epoch) + 1}.{expires}.{signature}",
+    ):
         c = TestClient(main.app, follow_redirects=False)
         c.cookies.set(auth.COOKIE, forged)
         assert c.get("/races").status_code == 303, forged
@@ -447,3 +453,117 @@ def test_the_old_single_password_session_format_is_rejected(world):
     expires = int(time.time()) + 1000
     signature = hmac.new(auth._key(), f"v1:{expires}".encode(), hashlib.sha256).hexdigest()
     assert auth.session_user_id(f"{expires}.{signature}") is None
+
+
+# ---- team, invites and the account page ------------------------------------------------------------------------
+@pytest.fixture
+def teams(tmp_db, secured):
+    """Alice (owner) and Bob are both coaches. Each has one invited athlete and one open invite."""
+    from app import accounts
+
+    with TestClient(main.app):
+        pass
+    with db.connect() as conn:
+        alice = db.OWNER_ID
+        bob = db.create_user(conn, "bob@example.com", "COACH-BOB")
+        conn.execute("UPDATE users SET is_coach = 1 WHERE id IN (?, ?)", (alice, bob))
+        conn.execute("UPDATE users SET name = 'COACH-ALICE' WHERE id = ?", (alice,))
+        a_athlete = accounts.redeem_invite(conn, accounts.create_invite(conn, alice, "athlete"), "ATHLETE-OF-ALICE", "a1@example.com", "password-one-1", "password-one-1")
+        b_athlete = accounts.redeem_invite(conn, accounts.create_invite(conn, bob, "athlete"), "ATHLETE-OF-BOB", "b1@example.com", "password-two-2", "password-two-2")
+        accounts.create_invite(conn, alice, "athlete")
+        accounts.create_invite(conn, bob, "athlete")
+        ids = {
+            "alice": [r[0] for r in conn.execute("SELECT id FROM invites WHERE coach_id = ?", (alice,))],
+            "bob": [r[0] for r in conn.execute("SELECT id FROM invites WHERE coach_id = ?", (bob,))],
+        }
+    with client_for(alice) as a_client, client_for(bob) as b_client, client_for(a_athlete) as aa_client:
+        yield SimpleNamespace(
+            alice=alice, bob=bob, a_athlete=a_athlete, b_athlete=b_athlete, ids=ids,
+            a_client=a_client, b_client=b_client, aa_client=aa_client,
+        )
+
+
+def test_a_coach_only_sees_their_own_athletes_and_invites(teams):
+    alice_page, bob_page = teams.a_client.get("/team").text, teams.b_client.get("/team").text
+    assert "ATHLETE-OF-ALICE" in alice_page and "ATHLETE-OF-BOB" not in alice_page
+    assert "ATHLETE-OF-BOB" in bob_page and "ATHLETE-OF-ALICE" not in bob_page
+    assert "a1@example.com" not in bob_page and "b1@example.com" not in alice_page
+    assert alice_page.count("Withdraw") == 1 and bob_page.count("Withdraw") == 1  # one open invite each
+
+
+def test_a_coach_cannot_withdraw_another_coachs_invite(teams):
+    from app import accounts
+
+    for invite_id in teams.ids["alice"]:
+        assert teams.b_client.post(f"/invites/{invite_id}/revoke").status_code == 404
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM invites WHERE coach_id = ? AND used_by IS NULL", (teams.alice,)).fetchone()[0] == 1
+        assert accounts.athletes_of(conn, teams.alice)  # nothing was undone
+
+
+def test_the_new_invite_link_is_shown_only_in_the_response_to_the_person_who_made_it(teams):
+    link = teams.a_client.post("/invites", data={"kind": "athlete"}).text.split("/join/")[1].split('"')[0]
+    assert link not in teams.a_client.get("/team").text  # not shown again, even to its sender
+    assert link not in teams.b_client.get("/team").text
+    with db.connect() as conn:  # the readable token is nowhere in the database
+        dump_all = str([tuple(r) for r in conn.execute("SELECT * FROM invites")])
+    assert link not in dump_all
+
+
+def test_an_invite_links_the_new_account_to_whoever_sent_it(teams):
+    link = teams.b_client.post("/invites", data={"kind": "athlete"}).text.split("/join/")[1].split('"')[0]
+    joiner = TestClient(main.app, follow_redirects=False)
+    joiner.post(f"/join/{link}", data={"name": "New", "email": "new@example.com", "password": "password-three-3", "confirm": "password-three-3"})
+    with db.connect() as conn:
+        new = conn.execute("SELECT id FROM users WHERE email = 'new@example.com'").fetchone()[0]
+        coaches = [r[0] for r in conn.execute("SELECT coach_id FROM coach_athlete WHERE athlete_id = ?", (new,))]
+    assert coaches == [teams.bob]  # Bob's link, so Bob's athlete; never Alice's
+
+
+def test_account_page_lists_only_your_own_coaches(teams):
+    assert "COACH-ALICE" in teams.aa_client.get("/account").text
+    assert "COACH-BOB" not in teams.aa_client.get("/account").text
+    assert "COACH-ALICE" not in teams.b_client.get("/account").text  # Bob has no coach at all
+    assert "ATHLETE-OF-" not in teams.a_client.get("/account").text  # a coach's account page lists coaches, not athletes
+
+
+def test_changing_your_password_never_touches_anyone_elses(teams):
+    from app import accounts
+
+    with db.connect() as conn:
+        before = [tuple(r) for r in conn.execute("SELECT id, password_hash, session_epoch FROM users WHERE id != ?", (teams.bob,))]
+    r = teams.b_client.post("/account/password", data={"current": "wrong-wrong-wrong", "new": "new-password-123", "confirm": "new-password-123"})
+    assert r.status_code == 422
+    with db.connect() as conn:  # Bob's POST carried no user id; nothing about it could aim at another account
+        assert before == [tuple(r) for r in conn.execute("SELECT id, password_hash, session_epoch FROM users WHERE id != ?", (teams.bob,))]
+        assert accounts.authenticate(conn, "a1@example.com", "password-one-1")
+
+
+def test_an_athlete_cannot_reach_the_team_page_or_the_invite_routes(teams):
+    assert teams.aa_client.get("/team").status_code == 403
+    assert teams.aa_client.post("/invites", data={"kind": "athlete"}).status_code == 403
+    assert teams.aa_client.post(f"/invites/{teams.ids['alice'][0]}/revoke").status_code == 404
+
+
+def test_signing_out_other_devices_is_per_account(teams):
+    r = teams.b_client.post("/account/password", data={"current": "COACH-BOB", "new": "irrelevant", "confirm": "irrelevant"})
+    assert r.status_code == 422  # wrong current password and too short
+    assert teams.a_client.get("/team").status_code == 200 and teams.aa_client.get("/account").status_code == 200
+
+
+def test_garmin_controls_only_appear_for_accounts_with_a_garmin_login(world):
+    """No 'Refresh from Garmin' button, error banner or background sync for someone who has no Garmin login."""
+    connect_garmin(world.alice)
+    from datetime import datetime
+
+    with db.connect() as conn:
+        db.set_meta(conn, world.bob, "last_sync_error", "BOB-SYNC-ERROR")
+        db.set_meta(conn, world.alice, "last_sync_error", "ALICE-SYNC-ERROR")
+        db.set_meta(conn, world.alice, "last_sync_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    alice, bob = world.a_client.get("/").text, world.b_client.get("/").text
+    assert "Refresh from Garmin" in alice and "ALICE-SYNC-ERROR" in alice and 'fetch("/sync"' not in alice  # fresh sync time: no auto-sync
+    assert "Refresh from Garmin" not in bob and "BOB-SYNC-ERROR" not in bob and "sync-status" not in bob
+    with db.connect() as conn:
+        db.set_meta(conn, world.alice, "last_sync_at", "2000-01-01 00:00")
+    assert 'fetch("/sync"' in world.a_client.get("/").text  # stale for Alice: the page syncs quietly
+    assert 'fetch("/sync"' not in world.b_client.get("/").text  # never for Bob

@@ -1,17 +1,15 @@
 """Login and sessions.
 
-Set DASHBOARD_PASSWORD to turn it on (leave it unset for local-only use: auth is then off, a warning is logged, and
-the app acts as the owner account). Optional: SESSION_SECRET (signing key; defaults to one derived from the password,
-so changing the password logs every browser out) and COOKIE_SECURE=1 (force the Secure flag when TLS is terminated
-by a proxy).
+Login is on when DASHBOARD_PASSWORD or SESSION_SECRET is set (leave both unset for local-only use: login is then
+off, a warning is logged, and the app acts as the owner account). Everyone signs in with their own email and password
+(see accounts.py). DASHBOARD_PASSWORD is also the owner's first password: it works for the owner's email until the
+owner sets a real one on the Account page. SESSION_SECRET is the signing key (defaults to one derived from
+DASHBOARD_PASSWORD); COOKIE_SECURE=1 forces the Secure flag when TLS is terminated by a proxy.
 
-Sessions are a signed, expiring cookie `<user id>.<expires>.<signature>`; the signature covers the user id, so a
-cookie cannot be edited to become someone else. Nothing is stored server-side. Every request that gets past the
-middleware has `request.state.user_id`, and routes read it through `current_user_id`: that, and nothing the client
-sends, decides whose data a route touches.
-
-Temporary: for now the one shared password signs you in as the owner. Per-user passwords and invites replace it
-(`users.password_hash` is already in the schema).
+Sessions are a signed, expiring cookie `<user id>.<epoch>.<expires>.<signature>`. The signature covers all three, so a
+cookie cannot be edited to become someone else. The epoch is bumped when a password changes, which signs out every
+other device. Every request that gets past the middleware has `request.state.user_id`, and routes read it through
+`current_user_id`: that, and nothing the client sends, decides whose data a route touches.
 """
 
 from __future__ import annotations
@@ -33,8 +31,9 @@ log = logging.getLogger("dashboard.auth")
 
 COOKIE = "session"
 SESSION_DAYS = 30
-PUBLIC_PREFIXES = ("/login", "/static/", "/healthz")
-MAX_FAILURES, FAILURE_WINDOW_S = 5, 300  # 5 wrong passwords per client per 5 minutes
+PUBLIC_PREFIXES = ("/login", "/static/", "/healthz", "/join/")
+MAX_FAILURES, FAILURE_WINDOW_S = 5, 300  # 5 wrong passwords per client and account per 5 minutes
+MAX_FAILURES_PER_ACCOUNT = 20  # ...and 20 per account from anywhere, so guessing cannot just rotate addresses
 
 _failures: dict[str, list[float]] = {}
 
@@ -44,7 +43,7 @@ def password() -> str:
 
 
 def enabled() -> bool:
-    return bool(password())
+    return bool(password() or os.environ.get("SESSION_SECRET"))
 
 
 def _key() -> bytes:
@@ -56,22 +55,40 @@ def _sign(payload: str) -> str:
     return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def make_token(user_id: int, now: float | None = None) -> str:
+def make_token(user_id: int, epoch: int = 0, now: float | None = None) -> str:
     expires = int((now or time.time()) + SESSION_DAYS * 86400)
-    return f"{user_id}.{expires}.{_sign(f'v2:{user_id}:{expires}')}"
+    return f"{user_id}.{epoch}.{expires}.{_sign(f'v3:{user_id}:{epoch}:{expires}')}"
 
 
-def session_user_id(token: str | None, now: float | None = None) -> int | None:
-    """The user a cookie belongs to, or None if it is missing, malformed, forged or expired."""
+def session_claims(token: str | None, now: float | None = None) -> tuple[int, int] | None:
+    """(user id, epoch) a cookie vouches for, or None if it is missing, malformed, forged or expired.
+    Says nothing about whether the account still exists or the epoch is current: see `resolve_session`."""
     if not token:
         return None
     parts = token.split(".")
-    if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts[:2]):  # int("²") would raise
+    if len(parts) != 4 or not all(p.isascii() and p.isdigit() and len(p) <= 12 for p in parts[:3]):  # no int("²") or huge ints
         return None
-    user_text, expires_text, signature = parts
-    if not hmac.compare_digest(signature, _sign(f"v2:{int(user_text)}:{int(expires_text)}")):
+    user_text, epoch_text, expires_text, signature = parts
+    uid, epoch, expires = int(user_text), int(epoch_text), int(expires_text)
+    if not hmac.compare_digest(signature, _sign(f"v3:{uid}:{epoch}:{expires}")):
         return None
-    return int(user_text) if int(expires_text) > (now or time.time()) else None
+    return (uid, epoch) if expires > (now or time.time()) else None
+
+
+def session_user_id(token: str | None, now: float | None = None) -> int | None:
+    claims = session_claims(token, now)
+    return claims[0] if claims else None
+
+
+def resolve_session(token: str | None) -> int | None:
+    """The signed-in user's id, only if the cookie is genuine, the account still exists and the password has not
+    been changed since the cookie was issued."""
+    claims = session_claims(token)
+    if claims is None:
+        return None
+    with closing(db.connect()) as conn:
+        row = conn.execute("SELECT session_epoch FROM users WHERE id = ?", (claims[0],)).fetchone()
+    return claims[0] if row is not None and row["session_epoch"] == claims[1] else None
 
 
 def valid_token(token: str | None, now: float | None = None) -> bool:
@@ -79,7 +96,8 @@ def valid_token(token: str | None, now: float | None = None) -> bool:
 
 
 def password_ok(candidate: str) -> bool:
-    return enabled() and hmac.compare_digest(
+    """The shared DASHBOARD_PASSWORD (the owner's first password). Never true when it is unset."""
+    return bool(password()) and hmac.compare_digest(
         hashlib.sha256(candidate.encode()).digest(), hashlib.sha256(password().encode()).digest()
     )
 
@@ -96,19 +114,31 @@ def _client(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def throttled(request: Request, now: float | None = None) -> bool:
+def _keys(request: Request, email: str) -> tuple[str, str]:
+    """Two buckets: this client trying this account, and anyone trying this account."""
+    account = email.strip().lower()[:254]
+    return f"{_client(request)}|{account}", f"account|{account}"
+
+
+def throttled(request: Request, now: float | None = None, email: str = "") -> bool:
     now = now or time.time()
-    recent = [t for t in _failures.get(_client(request), []) if now - t < FAILURE_WINDOW_S]
-    _failures[_client(request)] = recent
-    return len(recent) >= MAX_FAILURES
+    pair, account = _keys(request, email)
+    for key, limit in ((pair, MAX_FAILURES), (account, MAX_FAILURES_PER_ACCOUNT)):
+        recent = [t for t in _failures.get(key, []) if now - t < FAILURE_WINDOW_S]
+        _failures[key] = recent
+        if len(recent) >= limit:
+            return True
+    return False
 
 
-def record_failure(request: Request, now: float | None = None) -> None:
-    _failures.setdefault(_client(request), []).append(now or time.time())
+def record_failure(request: Request, now: float | None = None, email: str = "") -> None:
+    for key in _keys(request, email):
+        _failures.setdefault(key, []).append(now or time.time())
 
 
-def clear_failures(request: Request) -> None:
-    _failures.pop(_client(request), None)
+def clear_failures(request: Request, email: str = "") -> None:
+    """After a good sign-in: forget this client's misses for this account (the account-wide count keeps ageing)."""
+    _failures.pop(_keys(request, email)[0], None)
 
 
 def reset_throttle() -> None:
@@ -116,10 +146,10 @@ def reset_throttle() -> None:
 
 
 # ---- cookie + middleware ---------------------------------------------------------------
-def set_session_cookie(request: Request, response: Response, user_id: int) -> None:
+def set_session_cookie(request: Request, response: Response, user_id: int, epoch: int = 0) -> None:
     response.set_cookie(
         COOKIE,
-        make_token(user_id),
+        make_token(user_id, epoch),
         max_age=SESSION_DAYS * 86400,
         httponly=True,
         samesite="lax",  # also stops other sites from making the browser POST to us
@@ -131,19 +161,14 @@ def is_public(path: str) -> bool:
     return path == "/login" or any(path.startswith(p) for p in PUBLIC_PREFIXES)
 
 
-def _user_exists(uid: int) -> bool:
-    with closing(db.connect()) as conn:
-        return db.user_exists(conn, uid)
-
-
 async def require_login(request: Request, call_next):
     if is_public(request.url.path):
         return await call_next(request)
     if not enabled():
         request.state.user_id = db.OWNER_ID
         return await call_next(request)
-    uid = session_user_id(request.cookies.get(COOKIE))
-    if uid is not None and _user_exists(uid):  # a valid cookie for a deleted account is no login
+    uid = resolve_session(request.cookies.get(COOKIE))  # a cookie for a deleted account, or from before a password change, is no login
+    if uid is not None:
         request.state.user_id = uid
         return await call_next(request)
     if request.headers.get("HX-Request"):  # htmx: tell it to navigate the whole page
@@ -159,9 +184,9 @@ def current_user_id(request: Request) -> int:
     return request.state.user_id
 
 
-def login_redirect(request: Request, next_url: str, user_id: int) -> RedirectResponse:
+def login_redirect(request: Request, next_url: str, user_id: int, epoch: int = 0) -> RedirectResponse:
     response = RedirectResponse(safe_next(next_url), status_code=303)
-    set_session_cookie(request, response, user_id)
+    set_session_cookie(request, response, user_id, epoch)
     return response
 
 

@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, garmin, plan, planimport, stats
+from . import accounts, auth, garmin, plan, planimport, stats
 from .classify import CATEGORIES, KIND_LABEL, NO_DISTANCE_KINDS, PLAN_KINDS, STRENGTH_FOCUS, category_for
 from .db import OWNER_ID, blank_days, connect, get_meta, init_db, set_meta
 
@@ -116,13 +116,17 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
         age = _minutes_since_sync(conn, uid)
         ctx.setdefault("last_sync_at", get_meta(conn, uid, "last_sync_at"))
         ctx.setdefault("sync_error", get_meta(conn, uid, "last_sync_error") or "")
+        me = conn.execute("SELECT name, is_coach FROM users WHERE id = ?", (uid,)).fetchone()
+        ctx.setdefault("user_name", me["name"] if me else "")
+        ctx.setdefault("is_coach", bool(me and me["is_coach"]))
         this_week = plan.monday(date.today()).isoformat()  # the phone tab bar links straight to it
         if not conn.execute(
             "SELECT 1 FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, this_week)
         ).fetchone():
             this_week = None
         ctx.setdefault("this_week", this_week)
-    ctx.setdefault("sync_stale", age is None or age > STALE_AFTER_MIN)
+    ctx.setdefault("garmin_connected", garmin.has_login(uid))  # others get no Garmin button, banner or auto-sync
+    ctx.setdefault("sync_stale", ctx["garmin_connected"] and (age is None or age > STALE_AFTER_MIN))
     ctx.setdefault("today", date.today())
     return templates.TemplateResponse(request, name, ctx)
 
@@ -153,35 +157,177 @@ def _parse_float(value: str) -> float | None:
 
 
 # ---- login -------------------------------------------------------------------
-def _login_page(request: Request, next_url: str, error: str = "", status_code: int = 200) -> HTMLResponse:
+def _login_page(request: Request, next_url: str, error: str = "", status_code: int = 200, email: str = "") -> HTMLResponse:
     return templates.TemplateResponse(
-        request, "login.html", {"next": auth.safe_next(next_url), "error": error}, status_code=status_code
+        request,
+        "login.html",
+        {"next": auth.safe_next(next_url), "error": error, "email": email},
+        status_code=status_code,
     )
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_form(request: Request, next: str = "/"):
-    if not auth.enabled() or auth.valid_token(request.cookies.get(auth.COOKIE)):
+    if not auth.enabled() or auth.resolve_session(request.cookies.get(auth.COOKIE)) is not None:
         return RedirectResponse(auth.safe_next(next), status_code=303)
     return _login_page(request, next)
 
 
 @app.post("/login")
-def login(request: Request, password: str = Form(""), next: str = Form("/")):
+def login(request: Request, email: str = Form(""), password: str = Form(""), next: str = Form("/")):
     if not auth.enabled():
         return RedirectResponse("/", status_code=303)
-    if auth.throttled(request):
-        return _login_page(request, next, "Too many wrong passwords. Wait a few minutes and try again.", 429)
-    if not auth.password_ok(password):
-        auth.record_failure(request)
-        return _login_page(request, next, "Wrong password.", 401)
-    auth.clear_failures(request)
-    return auth.login_redirect(request, next, OWNER_ID)  # for now the shared password signs in as the owner
+    if auth.throttled(request, email=email):
+        return _login_page(request, next, "Too many failed attempts. Wait a few minutes and try again.", 429, email)
+    with connect() as conn:
+        user = accounts.authenticate(conn, email, password)
+    if user is None:  # the same message whether the email or the password was wrong
+        auth.record_failure(request, email=email)
+        return _login_page(request, next, "Wrong email or password.", 401, email)
+    auth.clear_failures(request, email=email)
+    return auth.login_redirect(request, next, user["id"], user["session_epoch"])
 
 
 @app.post("/logout")
 def logout():
     return auth.logged_out()
+
+
+# ---- invite links: public sign-up page ---------------------------------------------------------------------
+def _join_page(request: Request, token: str, *, invite=None, error: str = "", status_code: int = 200, form=None):
+    response = templates.TemplateResponse(
+        request, "join.html", {"invite": invite, "error": error, "form": form or {}, "token": token}, status_code=status_code
+    )
+    response.headers["Referrer-Policy"] = "no-referrer"  # the token is in the URL: never pass it to another site
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/join/{token}", response_class=HTMLResponse)
+def join_form(request: Request, token: str):
+    if not auth.enabled():
+        raise HTTPException(404)
+    with connect() as conn:
+        invite = accounts.find_invite(conn, token)
+    if invite is None:
+        return _join_page(request, token, status_code=404)
+    return _join_page(request, token, invite=invite)
+
+
+@app.post("/join/{token}", response_class=HTMLResponse)
+def join(
+    request: Request,
+    token: str,
+    name: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
+    confirm: str = Form(""),
+):
+    if not auth.enabled():
+        raise HTTPException(404)
+    if auth.throttled(request, email="join"):
+        return _join_page(request, token, error="Too many attempts. Wait a few minutes and try again.", status_code=429)
+    form = {"name": name, "email": email}
+    try:
+        with connect() as conn:
+            uid = accounts.redeem_invite(conn, token, name, email, password, confirm)
+    except accounts.InviteError:
+        auth.record_failure(request, email="join")
+        return _join_page(request, token, status_code=404)
+    except accounts.AccountError as exc:
+        with connect() as conn:
+            invite = accounts.find_invite(conn, token)
+        return _join_page(request, token, invite=invite, error=str(exc), status_code=422, form=form)
+    return auth.login_redirect(request, "/races", uid)  # straight to setting race goals
+
+
+# ---- team (coaches) and account ----------------------------------------------------------------------------
+def _public_base(request: Request) -> str:
+    """The address to put in invite links: PUBLIC_URL if set, else what this browser used to reach us."""
+    configured = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    https = request.url.scheme == "https" or os.environ.get("COOKIE_SECURE") == "1"
+    return f"{'https' if https else 'http'}://{request.headers.get('host', request.url.netloc)}"
+
+
+def _team_page(request: Request, uid: int, new_link: str = "", error: str = "", status_code: int = 200):
+    with connect() as conn:
+        athletes = accounts.athletes_of(conn, uid)
+        invites = accounts.invites_sent(conn, uid)
+    response = render(
+        request, "team.html", athletes=athletes, invites=invites, new_link=new_link, error=error,
+        is_owner=uid == OWNER_ID, login_on=auth.enabled(), invite_days=accounts.INVITE_DAYS,
+    )
+    response.status_code = status_code
+    if new_link:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/team", response_class=HTMLResponse)
+def team_page(request: Request, uid: UserId):
+    with connect() as conn:
+        if not accounts.can_invite(conn, uid, "athlete"):
+            raise HTTPException(403, "Only coaches have a team page")
+    return _team_page(request, uid)
+
+
+@app.post("/invites", response_class=HTMLResponse)
+def create_invite(request: Request, uid: UserId, kind: str = Form("athlete")):
+    if not auth.enabled():
+        return _team_page(request, uid, error="Turn login on (set DASHBOARD_PASSWORD) before inviting anyone.", status_code=409)
+    with connect() as conn:
+        if not accounts.can_invite(conn, uid, kind):
+            raise HTTPException(403, "You can't send that kind of invite")
+        token = accounts.create_invite(conn, uid, kind)
+    return _team_page(request, uid, new_link=f"{_public_base(request)}/join/{token}")
+
+
+@app.post("/invites/{invite_id}/revoke")
+def revoke_invite(invite_id: int, uid: UserId):
+    with connect() as conn:
+        if not accounts.revoke_invite(conn, uid, invite_id):
+            raise HTTPException(404)
+    return RedirectResponse("/team", status_code=303)
+
+
+def _account_page(request: Request, uid: int, message: str = "", error: str = "", status_code: int = 200):
+    with connect() as conn:
+        user = conn.execute("SELECT name, email, password_hash FROM users WHERE id = ?", (uid,)).fetchone()
+        coaches = accounts.coaches_of(conn, uid)
+    response = render(
+        request, "account.html", account=dict(user), coaches=coaches, message=message, error=error,
+        has_password=bool(user["password_hash"]), min_password=accounts.MIN_PASSWORD,
+    )
+    response.status_code = status_code
+    return response
+
+
+@app.get("/account", response_class=HTMLResponse)
+def account_page(request: Request, uid: UserId, changed: str = ""):
+    return _account_page(request, uid, message="Password changed. Every other device has been signed out." if changed else "")
+
+
+@app.post("/account/password", response_class=HTMLResponse)
+def change_password(
+    request: Request,
+    uid: UserId,
+    current: str = Form(""),
+    new: str = Form(""),
+    confirm: str = Form(""),
+):
+    if auth.throttled(request, email=f"user:{uid}"):
+        return _account_page(request, uid, error="Too many attempts. Wait a few minutes and try again.", status_code=429)
+    try:
+        with connect() as conn:
+            epoch = accounts.change_password(conn, uid, current, new, confirm)
+    except accounts.AccountError as exc:
+        auth.record_failure(request, email=f"user:{uid}")
+        return _account_page(request, uid, error=str(exc), status_code=422)
+    response = RedirectResponse("/account?changed=1", status_code=303)
+    auth.set_session_cookie(request, response, uid, epoch)  # this device stays signed in; every other one is out
+    return response
 
 
 @app.get("/healthz")
