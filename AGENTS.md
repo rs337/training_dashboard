@@ -13,8 +13,11 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
  - Priority is **phase one** (the user's own race build) before more multi-user work.
  - Next feature: **week templates** ("my standard week", applied to a range of weeks), then fill the plan with it.
  - Who plans: athletes plan their own weeks; a linked coach may also edit, marked "edited by coach".
- - Friends' data source: **Strava OAuth** first (10 athletes, no review). No Garmin Developer Program application
+ - Friends' data source: **Strava OAuth** first (10 athletes, no review). If Strava falls through, uploading files
+ exported from Garmin Connect (FIT/GPX/CSV) is an acceptable fallback. No Garmin Developer Program application
  or Strava API app exists yet.
+ - Order: week templates -> README startup notes -> target paces -> load/ramp warnings -> phase two.
+ - Owner email is set to the user's real address (DB and `.env`).
  - Hosting for friends: free cloud (Railway, SQLite on its volume) so the Mac can be off. Not started.
 - `README.md` is empty and untracked; write real startup notes there (the user thought they had).
 
