@@ -1,47 +1,115 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
+{% import "_icons.html" as i %}
 {% block head %}<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>{% endblock %}
 
+{% macro bar(done, total, status="") %}
+  {% set pct = [((done / total * 100)|round|int) if total else 0, 100]|min %}
+  <div class="bar bar-{{ status or 'none' }}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}"><i style="width: {{ pct }}%"></i>{% if status == "ahead" %}<b class="over" title="Ahead of plan"></b>{% endif %}</div>
+{% endmacro %}
+
 {% block content %}
-<div class="cards">
+<div class="race-strip">
   {% for r in races %}
-  <div class="card">
-    <div class="label">{{ r.name }} <span class="prio prio-{{ r.priority }}">{{ r.priority }}</span></div>
-    <div class="big">{{ r.days_to_go }} <span class="unit">days</span></div>
-    <div class="muted">{{ r.date.strftime("%a %d %b %Y") }}{% if r.distance_km %} · {{ r.distance_km|km }} km{% endif %}{% if r.goal_time %} · goal {{ r.goal_time }}{% endif %}</div>
+  <div class="race-chip rc-{{ r.priority }}">
+    <div class="rc-body">
+      <div class="rc-name"><span class="prio prio-{{ r.priority }}">{{ r.priority }}</span> <span class="hide-sm">{{ r.name }}</span><span class="show-sm">{{ r.name|short_race }}</span></div>
+      <div class="muted small">{{ r.date.strftime("%a %d %b %Y") }}{% if r.distance_km %} · {{ r.distance_km|km }} km{% endif %}{% if r.goal_time %} · goal {{ r.goal_time }}{% endif %}</div>
+    </div>
+    <div class="rc-days"><strong>{{ r.days_to_go }}</strong><span>{{ "day" if r.days_to_go == 1 else "days" }}</span></div>
   </div>
   {% else %}
-  <div class="card"><div class="label">Races</div><div class="big muted">None yet</div><a class="cta" href="/races">Add a race →</a></div>
-  {% endfor %}
-  <div class="card">
-    <div class="label">Plan to date</div>
-    {% if overview.planned_to_date %}
-      <div class="big">{{ overview.actual_to_date|km }} <span class="unit">/ {{ overview.planned_to_date|km }} km</span></div>
-      <div>{{ m.status_badge(overview.status) }} <span class="muted">{{ overview.diff|pct }} vs plan</span></div>
-    {% else %}
-      <div class="big">–</div><div class="muted">Plan a week to start tracking</div>
-    {% endif %}
+  <div class="race-chip">
+    <div class="rc-body"><div class="rc-name">Races</div><a class="cta" href="/races">Add a race →</a></div>
   </div>
-  {% for label, wk in [("This week", overview.current), ("Next week", overview.next)] %}
-    {% if wk %}
-    <div class="card">
-      <div class="label">{{ label }} · W{{ wk.week_no }} · {{ wk.phase }}</div>
-      {% if wk.has_plan %}
-        {% if wk.state == "current" %}
-          <div class="big">{{ wk.basis_actual|km }} <span class="unit">/ {{ wk.basis_planned|km }} km so far</span></div>
-          <div class="muted">week plan {{ wk.planned_total|km }} km</div>
-          <div>{{ m.status_badge(wk.status) }} <a href="/week/{{ wk.week_start }}">Open week →</a></div>
+  {% endfor %}
+</div>
+
+<div class="dash-top{% if not hero %} solo{% endif %}">
+  {% if hero %}
+  <section class="card hero" id="hero">
+    <div class="hero-head">
+      <div>
+        <div class="label">{{ hero_label }} · W{{ hero.week_no }}{% if hero.phase %} · {{ hero.phase }}{% endif %}</div>
+        <div class="hero-dates">{{ hero.start.strftime("%d %b") }} – {{ hero.end.strftime("%d %b") }}</div>
+      </div>
+      <a href="/week/{{ hero.week_start }}">Open week →</a>
+    </div>
+
+    {% if hero.has_plan %}
+      <div class="hero-progress">
+        {% if hero.state == "current" %}
+          <div class="big">{{ hero.basis_actual|km }} <span class="unit">/ {{ hero.basis_planned|km }} km so far</span></div>
+          <div class="hero-status">{{ m.status_badge(hero.status) }} <span class="muted small">week plan {{ hero.planned_total|km }} km</span></div>
+          {{ bar(hero.actual_total, hero.planned_total, hero.status) }}
         {% else %}
-          <div class="big">{{ wk.planned_total|km }} <span class="unit">km planned</span></div>
-          <a href="/week/{{ wk.week_start }}">Open week →</a>
+          <div class="big">{{ hero.planned_total|km }} <span class="unit">km planned</span></div>
+          {{ bar(0, hero.planned_total) }}
         {% endif %}
+      </div>
+    {% else %}
+      <div class="hero-empty">
+        <div class="big muted">Not planned yet</div>
+        {% if hero.state == "current" and hero.actual_total %}<div class="muted">{{ hero.actual_total|km }} km run so far</div>{% endif %}
+        <div class="hero-actions">
+          <a class="btn" href="/week/{{ hero.week_start }}">Plan {{ hero_label|lower }}</a>
+          <a class="btn secondary" href="#fill-weeks">Fill from a template</a>
+        </div>
+      </div>
+    {% endif %}
+
+    <div class="day-tiles">
+      {% for d in hero.days %}
+      <a class="day-tile{% if d.is_today %} today{% endif %} k-{{ d.plan.kind }}{% if d.status == 'upcoming' %} upcoming{% endif %}" href="/week/{{ hero.week_start }}">
+        <span class="dt-day"><span class="hide-sm">{{ d.label }}</span><span class="show-sm">{{ d.label[0] }}</span> <span class="dt-date">{{ d.date.day }}</span></span>
+        <span class="dt-kind hide-sm">{% if d.plan.kind == "race" %}{{ i.icon("flag", 13) }} {% endif %}{{ KIND_LABEL.get(d.plan.kind, d.plan.kind) }}</span>
+        <span class="dt-km">{% if d.plan.distance_km %}{{ d.plan.distance_km|km }}<small class="hide-sm"> km</small>{% else %}–{% endif %}</span>
+        <span class="dt-act">{% if d.run_km %}<strong>{{ d.run_km|km }}</strong><small class="hide-sm"> km run</small>{% endif %}</span>
+        <span class="dt-foot">
+          {% if d.plan.strength_focus or d.strength %}<span class="dt-gym" title="Gym">{{ i.icon("dumbbell", 14) }}</span>{% endif %}
+          {% if d.status in ("done", "short", "over", "missed", "unplanned") %}<span class="hide-sm">{{ m.day_badge(d.status) }}</span><span class="dt-dot day-{{ d.status }} show-sm"></span>{% endif %}
+        </span>
+      </a>
+      {% endfor %}
+    </div>
+
+    {% if hero.state == "current" and hero.has_plan %}
+    {% set td = hero.days|selectattr("is_today")|first %}
+    <div class="today-panel k-{{ td.plan.kind }}" id="today-panel">
+      <div class="label">Today · {{ td.label }} {{ td.date.strftime("%d %b") }}</div>
+      <div class="tp-main"><strong>{{ KIND_LABEL.get(td.plan.kind, td.plan.kind) }}</strong>{% if td.plan.distance_km %} · {{ td.plan.distance_km|km }} km{% endif %}{% if td.plan.strength_focus %} · gym: {{ td.plan.strength_focus }} body{% endif %}</div>
+      {% if td.plan.note %}<div class="tp-note">{{ td.plan.note }}</div>{% endif %}
+      {% for a in td.runs %}<div class="muted small">Logged: {{ a.km|km }} km · {{ a.duration_s|duration }} · {{ a.pace_s_per_km|pace }}</div>{% endfor %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <aside class="side">
+    <div class="card">
+      <div class="label">Plan to date</div>
+      {% if overview.planned_to_date %}
+        <div class="big">{{ overview.actual_to_date|km }} <span class="unit">/ {{ overview.planned_to_date|km }} km</span></div>
+        {{ bar(overview.actual_to_date, overview.planned_to_date, overview.status) }}
+        <div class="side-foot">{{ m.status_badge(overview.status) }} <span class="muted">{{ overview.diff|pct }} vs plan</span></div>
+      {% else %}
+        <div class="big">–</div><div class="muted">Plan a week to start tracking</div>
+      {% endif %}
+    </div>
+    {% if side_next %}
+    <div class="card">
+      <div class="label">{{ side_label }} · W{{ side_next.week_no }}{% if side_next.phase %} · {{ side_next.phase }}{% endif %}</div>
+      {% if side_next.has_plan %}
+        <div class="big">{{ side_next.planned_total|km }} <span class="unit">km planned</span></div>
+        <div class="muted">long run {{ side_next.planned_long|km }} km</div>
+        <a href="/week/{{ side_next.week_start }}">Open week →</a>
       {% else %}
         <div class="big muted">Not planned yet</div>
-        <a class="cta" href="/week/{{ wk.week_start }}">Plan this week →</a>
+        <a class="cta" href="/week/{{ side_next.week_start }}">Plan it →</a>
       {% endif %}
     </div>
     {% endif %}
-  {% endfor %}
+  </aside>
 </div>
 
 <div class="charts">
@@ -49,25 +117,41 @@
   <div class="card"><h3>Cumulative km</h3><canvas id="cumulative"></canvas></div>
 </div>
 
-<div class="scroll"><table class="grid weeks">
+<div class="table-head">
+  <h2>Plan by phase</h2>
+  {% if earlier_count %}<button type="button" class="secondary" id="show-earlier" data-n="{{ earlier_count }}">Show {{ earlier_count }} earlier week{{ "" if earlier_count == 1 else "s" }}</button>{% endif %}
+</div>
+<div class="scroll"><table class="grid weeks" id="weeks-table">
   <thead>
-    <tr><th>Wk</th><th>Week of</th><th class="hide-sm">Phase</th><th>Planned km</th><th>Actual km</th><th>vs plan</th><th></th><th class="hide-sm">Long run (act / plan)</th><th class="hide-sm">Gym</th></tr>
+    <tr><th>Wk</th><th>Week of</th><th>Progress</th><th class="hide-sm">Planned km</th><th class="hide-sm">Actual km</th><th class="hide-sm">vs plan</th><th></th><th class="hide-sm">Long run (act / plan)</th><th class="hide-sm">Gym</th></tr>
   </thead>
+  {% for g in groups %}
   <tbody>
-  {% for w in weeks %}
-    <tr class="{{ w.state }}">
+    <tr class="phase-head{% if g.earlier %} earlier{% endif %}">
+      <td colspan="9"><strong>{{ g.phase }}</strong> <span class="muted">· W{{ g.first_no }}{% if g.last_no != g.first_no %}–{{ g.last_no }}{% endif %} · {{ g.actual|km }} / {{ g.planned|km }} km</span></td>
+    </tr>
+    {% for w in g.weeks %}
+    <tr class="{% if w.earlier %}earlier {% endif %}{{ w.state }}">
       <td>{{ w.week_no }}</td>
-      <td><a href="/week/{{ w.week_start }}">{{ w.start.strftime("%d %b") }}</a>{% for r in w.races %}<div class="race-tag show-sm prio-{{ r.priority }}">🏁 {{ r.name }}</div>{% endfor %}</td>
-      <td class="hide-sm">{{ w.phase }}{% for r in w.races %}<div class="race-tag prio-{{ r.priority }}">🏁 {{ r.name }} · {{ r.date.strftime("%a %d %b") }}</div>{% endfor %}</td>
-      <td>{% if w.has_plan %}{{ w.planned_total|km }}{% else %}<span class="muted">not planned</span>{% endif %}</td>
-      <td>{% if w.state != "future" %}{{ w.actual_total|km }}{% else %}<span class="muted">–</span>{% endif %}</td>
-      <td>{% if w.status != "none" %}{{ w.diff|pct }}{% endif %}</td>
+      <td><a href="/week/{{ w.week_start }}">{{ w.start.strftime("%d %b") }}</a>{% for r in w.races %}<div class="race-tag prio-{{ r.priority }}">{{ i.icon("flag", 12) }} <span class="hide-sm">{{ r.name }} · {{ r.date.strftime("%a %d %b") }}</span><span class="show-sm">{{ r.name|short_race }}</span></div>{% endfor %}</td>
+      <td class="wk-bar">
+        {% if not w.has_plan %}
+          <span class="muted">not planned</span>{% if w.state != "past" %} <a href="/week/{{ w.week_start }}">Plan →</a>{% endif %}
+        {% else %}
+          {{ bar(w.actual_total if w.state != "future" else 0, w.planned_total, w.status) }}
+          <div class="bar-text muted small show-sm">{% if w.state != "future" %}{{ w.actual_total|km }} / {% endif %}{{ w.planned_total|km }} km</div>
+        {% endif %}
+      </td>
+      <td class="hide-sm">{% if w.has_plan %}{{ w.planned_total|km }}{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td class="hide-sm">{% if w.state != "future" %}{{ w.actual_total|km }}{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td class="hide-sm">{% if w.status != "none" %}{{ w.diff|pct }}{% endif %}</td>
       <td>{% if w.status != "none" %}{{ m.status_badge(w.status) }}{% endif %}</td>
       <td class="hide-sm">{% if w.state != "future" %}{{ w.actual_long|km }} / {{ w.planned_long|km if w.has_plan else "–" }}{% elif w.has_plan %}<span class="muted">– / {{ w.planned_long|km }}</span>{% endif %}</td>
       <td class="hide-sm">{% if w.state != "future" %}{{ w.strength_count }}{% if w.strength_planned %} / {{ w.strength_planned }}{% endif %}{% endif %}</td>
     </tr>
-  {% endfor %}
+    {% endfor %}
   </tbody>
+  {% endfor %}
 </table></div>
 <p class="muted small">Current-week status compares actual vs planned for finished days only. Within ±10% counts as on track. Weeks with no plan aren't scored.</p>
 
@@ -114,50 +198,115 @@
   const data = {{ chart_json|safe }};
   const STATUS = { on_track: "On track", ahead: "Ahead of plan", behind: "Behind plan", none: "" };
   const touch = !matchMedia("(hover: hover)").matches;  // phones: a tap shows the tooltip instead of jumping away
-  const common = {
-    responsive: true,
-    aspectRatio: window.innerWidth < 640 ? 1.25 : 2,
-    interaction: { mode: "index", intersect: false },
-    plugins: {
-      legend: { position: "bottom" },
-      tooltip: {
-        callbacks: {
-          title: (items) => data.titles[items[0].dataIndex],
-          label: (item) => item.raw === null ? null : `${item.dataset.label}: ${item.formattedValue} km`,
-          afterBody: (items) => {
-            const i = items[0].dataIndex, lines = [];
-            if (data.statuses[i] !== "none") {
-              const d = data.diffs[i];
-              lines.push(`${STATUS[data.statuses[i]]} (${d > 0 ? "+" : ""}${d}%)`);
-            }
-            if (!touch) lines.push("Click to open & edit this week");
-            return lines;
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const charts = [];
+
+  // Highlights the current week (a band behind its column) and draws a dashed line + name at each race week.
+  function marksPlugin(colours) {
+    return {
+      id: "marks",
+      beforeDatasetsDraw(chart) {
+        if (data.current_index === null) return;
+        const { ctx, chartArea, scales: { x } } = chart;
+        const step = data.labels.length > 1 ? x.getPixelForValue(1) - x.getPixelForValue(0) : chartArea.width;
+        ctx.save();
+        ctx.fillStyle = colours.band;
+        ctx.fillRect(x.getPixelForValue(data.current_index) - step / 2, chartArea.top, step, chartArea.height);
+        ctx.restore();
+      },
+      afterDatasetsDraw(chart) {
+        const { ctx, chartArea, scales: { x } } = chart;
+        let lastRight = -Infinity;  // labels that would overlap the previous one go on a second row above it
+        for (const race of [...data.races].sort((a, b) => a.index - b.index)) {
+          const px = x.getPixelForValue(race.index), colour = colours[race.priority] || colours.muted;
+          ctx.save();
+          ctx.strokeStyle = colour; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(px, chartArea.top); ctx.lineTo(px, chartArea.bottom); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = colour; ctx.font = "600 11px system-ui, sans-serif"; ctx.textBaseline = "bottom"; ctx.textAlign = "center";
+          const half = ctx.measureText(race.label).width / 2;
+          const tx = Math.min(Math.max(px, chartArea.left + half), chartArea.right - half);
+          const row = tx - half < lastRight + 6 ? 1 : 0;
+          if (row === 0) lastRight = tx + half;
+          ctx.fillText(race.label, tx, chartArea.top - 4 - row * 13);
+          ctx.restore();
+        }
+      },
+    };
+  }
+
+  function build() {
+    charts.splice(0).forEach((c) => c.destroy());
+    const accent = css("--accent"), muted = css("--muted"), line = css("--line");
+    const colours = { band: css("--accent-soft"), muted, A: css("--prio-A"), B: css("--prio-B"), C: css("--prio-C") };
+    Chart.defaults.color = muted;
+    Chart.defaults.borderColor = line;
+    Chart.defaults.font.family = "system-ui, -apple-system, sans-serif";
+    const common = {
+      responsive: true,
+      aspectRatio: window.innerWidth < 640 ? 1.25 : 2,
+      layout: { padding: { top: data.races.length ? (data.races.length > 1 && window.innerWidth < 640 ? 30 : 16) : 0 } },
+      interaction: { mode: "index", intersect: false },
+      scales: {
+        x: { grid: { display: false }, ticks: { autoSkip: true, maxRotation: 0, autoSkipPadding: 8 } },
+        y: { beginAtZero: true, grid: { color: line } },
+      },
+      plugins: {
+        legend: { position: "bottom", labels: { usePointStyle: true, boxWidth: 8 } },
+        tooltip: {
+          callbacks: {
+            title: (items) => data.titles[items[0].dataIndex],
+            label: (item) => item.raw === null ? null : `${item.dataset.label}: ${item.formattedValue} km`,
+            afterBody: (items) => {
+              const i = items[0].dataIndex, lines = [];
+              if (data.statuses[i] !== "none") {
+                const d = data.diffs[i];
+                lines.push(`${STATUS[data.statuses[i]]} (${d > 0 ? "+" : ""}${d}%)`);
+              }
+              if (!touch) lines.push("Click to open & edit this week");
+              return lines;
+            },
           },
         },
       },
-    },
-    // Click anywhere in a week's column (not just on the bar itself) to open that week.
-    onClick: (evt, _elements, chart) => {
-      if (touch) return;
-      const hit = chart.getElementsAtEventForMode(evt, "index", { intersect: false }, false);
-      if (hit.length) window.location.href = "/week/" + data.week_starts[hit[0].index];
-    },
-    onHover: (evt, _elements, chart) => {
-      const hit = chart.getElementsAtEventForMode(evt, "index", { intersect: false }, false);
-      evt.native.target.style.cursor = hit.length ? "pointer" : "default";
-    },
-  };
-  new Chart(document.getElementById("weekly"), {
-    type: "bar",
-    data: { labels: data.labels, datasets: [
-      { label: "Planned", data: data.planned, backgroundColor: "#cbd5e1" },
-      { label: "Actual runs", data: data.actual, backgroundColor: "#2563eb" } ] },
-    options: common });
-  new Chart(document.getElementById("cumulative"), {
-    type: "line",
-    data: { labels: data.labels, datasets: [
-      { label: "Planned", data: data.planned_cum, borderColor: "#94a3b8", borderDash: [6, 4], pointRadius: 0 },
-      { label: "Actual", data: data.actual_cum, borderColor: "#2563eb", backgroundColor: "#2563eb", pointRadius: 2 } ] },
-    options: common });
+      // Click anywhere in a week's column (not just on the bar itself) to open that week.
+      onClick: (evt, _elements, chart) => {
+        if (touch) return;
+        const hit = chart.getElementsAtEventForMode(evt, "index", { intersect: false }, false);
+        if (hit.length) window.location.href = "/week/" + data.week_starts[hit[0].index];
+      },
+      onHover: (evt, _elements, chart) => {
+        const hit = chart.getElementsAtEventForMode(evt, "index", { intersect: false }, false);
+        evt.native.target.style.cursor = hit.length ? "pointer" : "default";
+      },
+    };
+    const labels = data.short_labels;
+    charts.push(new Chart(document.getElementById("weekly"), {
+      type: "bar",
+      data: { labels, datasets: [
+        { label: "Planned", data: data.planned, backgroundColor: css("--chart-plan"), borderRadius: 3,
+          borderColor: (ctx) => ctx.dataIndex === data.current_index ? accent : "transparent",
+          borderWidth: (ctx) => ctx.dataIndex === data.current_index ? 2 : 0 },
+        { label: "Actual runs", data: data.actual, backgroundColor: accent, borderRadius: 3 } ] },
+      options: common, plugins: [marksPlugin(colours)] }));
+    charts.push(new Chart(document.getElementById("cumulative"), {
+      type: "line",
+      data: { labels, datasets: [
+        { label: "Planned", data: data.planned_cum, borderColor: muted, borderDash: [6, 4], pointRadius: 0 },
+        { label: "Actual", data: data.actual_cum, borderColor: accent, backgroundColor: accent, pointRadius: 2 } ] },
+      options: common, plugins: [marksPlugin(colours)] }));
+  }
+  build();
+  // Light/dark can change while the page is open: redraw with the new colours.
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", build);
+
+  const showEarlier = document.getElementById("show-earlier");
+  if (showEarlier) {
+    const n = showEarlier.dataset.n, word = n === "1" ? "week" : "weeks";
+    showEarlier.addEventListener("click", () => {
+      const open = document.getElementById("weeks-table").classList.toggle("show-all");
+      showEarlier.textContent = open ? "Hide earlier " + word : `Show ${n} earlier ${word}`;
+    });
+  }
 </script>
 {% endblock %}

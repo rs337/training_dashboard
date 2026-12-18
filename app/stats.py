@@ -154,18 +154,57 @@ def build_weeks(conn: sqlite3.Connection, uid: int, today: date | None = None) -
     return weeks
 
 
+def short_race_name(name: str, limit: int = 20) -> str:
+    """'Manchester Marathon (A-race)' -> 'Manchester Marathon'. Chart markers and phone chips have little room."""
+    short = name.split(" (")[0].strip()
+    return short if len(short) <= limit else short[: limit - 1].rstrip() + "…"
+
+
+def phase_groups(weeks: list[dict], keep_recent: int = 2) -> list[dict]:
+    """Group consecutive weeks of the same phase (a phase that returns later is a new group).
+
+    Each group has the summed planned/actual km and its weeks as copies carrying `earlier`: finished weeks are
+    "earlier" (folded away on the dashboard) except the last `keep_recent` finished ones. Current and future weeks
+    never are. A group is `earlier` only when all its weeks are.
+    """
+    past = [w["week_start"] for w in weeks if w["state"] == "past"]
+    kept = set(past[len(past) - keep_recent :]) if keep_recent > 0 else set()
+    groups: list[dict] = []
+    for w in weeks:
+        phase = (w["phase"] or "").strip() or "No phase"
+        if not groups or groups[-1]["phase"] != phase:
+            groups.append({"phase": phase, "weeks": [], "planned": 0.0, "actual": 0.0})
+        group = groups[-1]
+        group["weeks"].append({**w, "earlier": w["state"] == "past" and w["week_start"] not in kept})
+        group["planned"] += w["planned_total"]
+        if w["state"] != "future":
+            group["actual"] += w["actual_total"]
+    for group in groups:
+        group["first_no"] = group["weeks"][0]["week_no"]
+        group["last_no"] = group["weeks"][-1]["week_no"]
+        group["earlier"] = all(w["earlier"] for w in group["weeks"])
+    return groups
+
+
 def overview(weeks: list[dict]) -> dict:
     """Totals to date across the plan, plus chart series."""
     planned_cum = actual_cum = 0.0
     to_date_planned = to_date_actual = 0.0
     chart = {
         "labels": [], "planned": [], "actual": [], "planned_cum": [], "actual_cum": [],
+        # short x-axis labels, the current week and race weeks (marked on the charts)
+        "short_labels": [], "current_index": None, "races": [],
         # per-week extras used for click-through and richer tooltips
         "week_starts": [], "titles": [], "statuses": [], "diffs": [],
     }
-    for w in weeks:
+    for i, w in enumerate(weeks):
         planned_cum += w["planned_total"]
         chart["labels"].append(f"W{w['week_no']} {w['start']:%d %b}")
+        chart["short_labels"].append(f"W{w['week_no']}")
+        if w["state"] == "current":
+            chart["current_index"] = i
+        for race in w["races"]:
+            chart["races"].append({"index": i, "label": short_race_name(race["name"]), "priority": race["priority"]})
         chart["week_starts"].append(w["week_start"])
         chart["titles"].append(
             f"Week {w['week_no']} · {w['start']:%d %b} – {w['end']:%d %b}" + (f" · {w['phase']}" if w["phase"] else "")

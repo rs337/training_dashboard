@@ -3,14 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)">
   <meta name="robots" content="noindex">
   <title>Sign in · Training dashboard</title>
   <link rel="stylesheet" href="/static/style.css?v={{ static_v() }}">
 </head>
 <body>
+  {% import "_icons.html" as i %}
   <main class="login">
     <form class="card" method="post" action="/login">
-      <h1>🏃 Training</h1>
+      <h1 class="brand-h1">{{ i.icon("logo", 26) }} Training</h1>
       {% if error %}<div class="banner error">{{ error }}</div>{% endif %}
       <input type="hidden" name="next" value="{{ next }}">
       <label>Email

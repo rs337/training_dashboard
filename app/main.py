@@ -100,7 +100,7 @@ def _static_version() -> int:
 
 templates.env.globals["static_v"] = _static_version
 templates.env.globals["auth_enabled"] = auth.enabled
-templates.env.filters.update(km=_km, pct=_pct, duration=_duration, pace=_pace)
+templates.env.filters.update(km=_km, pct=_pct, duration=_duration, pace=_pace, short_race=stats.short_race_name)
 templates.env.globals.update(
     STRENGTH_FOCUS=STRENGTH_FOCUS,
     CATEGORIES=CATEGORIES,
@@ -356,11 +356,26 @@ def dashboard(request: Request, uid: UserId):
     upcoming = [r for r in races if r["days_to_go"] >= 0][:4]
     overview = stats.overview(weeks)
     fill_from, fill_to = _default_fill_range(weeks)
+    # The hero is this week, or the next plan week before the plan starts; none once the plan is over.
+    future = [w for w in weeks if w["state"] == "future"]
+    if overview["current"]:
+        hero, hero_label, side_next, side_label = overview["current"], "This week", (future[0] if future else None), "Next week"
+    elif future:
+        hero, hero_label, side_next, side_label = future[0], "Next week", (future[1] if len(future) > 1 else None), "The week after"
+    else:
+        hero, hero_label, side_next, side_label = None, "", None, ""
+    groups = stats.phase_groups(weeks)
     return render(
         request,
         "dashboard.html",
         weeks=weeks,
         races=upcoming,
+        hero=hero,
+        hero_label=hero_label,
+        side_next=side_next,
+        side_label=side_label,
+        groups=groups,
+        earlier_count=sum(1 for g in groups for w in g["weeks"] if w["earlier"]),
         overview=overview,
         chart_json=json.dumps(overview["chart"]),
         fill_from=fill_from,

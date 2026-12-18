@@ -3,22 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)">
   <meta name="robots" content="noindex">
   <meta name="referrer" content="no-referrer">
   <title>Create your account · Training dashboard</title>
   <link rel="stylesheet" href="/static/style.css?v={{ static_v() }}">
 </head>
 <body>
+  {% import "_icons.html" as i %}
   <main class="login">
     {% if not invite %}
     <div class="card">
-      <h1>🏃 Training</h1>
+      <h1 class="brand-h1">{{ i.icon("logo", 26) }} Training</h1>
       <div class="banner error">This invite link isn't valid any more. It may have been used, have expired or been withdrawn. Ask for a new one.</div>
       <p><a href="/login">Sign in</a></p>
     </div>
     {% else %}
     <form class="card" method="post" action="/join/{{ token }}">
-      <h1>🏃 Create your account</h1>
+      <h1 class="brand-h1">{{ i.icon("logo", 26) }} Create your account</h1>
       <p class="muted">
         {{ invite.sender_name }} invited you{% if invite.kind == "athlete" %}. They will be your coach: you set your own race goals, and they help with your training plan{% endif %}.
         {% if invite.kind == "coach" %}You'll also be able to invite your own athletes.{% endif %}

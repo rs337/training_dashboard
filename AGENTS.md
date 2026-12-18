@@ -206,7 +206,11 @@ uv run python -m app.garmin sync               # same as the Refresh button
 - `app/classify.py`: Garmin type -> category (run / strength / extra), planned workout kinds.
 - `app/planimport.py`: seeds weeks/phases/races from `plan-template.xlsx` on an empty DB only. The
   spreadsheet's daily workouts were filler and are deliberately NOT imported.
-- `app/templates/`, `app/static/style.css` (served with a `?v=mtime` cache-buster).
+- `app/templates/`, `app/static/style.css` (served with a `?v=mtime` cache-buster). **All colours are CSS variables in `:root`**; dark mode
+  (`prefers-color-scheme`, no toggle) only overrides them, so never hard-code a colour in CSS or a template. Icons are inline SVG via
+  `{% import "_icons.html" as i %}` then `i.icon("flag", 16)` (no emoji). The dashboard is a hero (this week's 7 day tiles + today),
+  race strip, charts and a phase-grouped weeks table; `stats.phase_groups`, `stats.short_race_name` and the chart `short_labels /
+  current_index / races` feed it.
 
 ## Rules the user agreed (keep them unless told otherwise)
 

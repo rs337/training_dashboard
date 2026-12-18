@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -194,3 +194,108 @@ def test_overview_with_no_weeks():
 def test_plan_helper_monday():
     assert plan.monday(date(2026, 11, 22)) == MON  # Sunday
     assert plan.monday(MON) == MON
+
+
+# ---- dashboard helpers: phase groups, chart markers, short race names ------------------------
+def fake_week(no, phase, state, planned=10.0, actual=8.0):
+    return {"week_no": no, "week_start": f"w{no}", "phase": phase, "state": state,
+            "planned_total": planned, "actual_total": actual}
+
+
+def test_phase_groups_group_consecutive_weeks_only():
+    weeks = [fake_week(1, "Base", "past"), fake_week(2, "Base", "past"), fake_week(3, "Build", "past"),
+             fake_week(4, "Base", "current"), fake_week(5, "Base", "future")]
+    groups = stats.phase_groups(weeks)
+    assert [(g["phase"], g["first_no"], g["last_no"]) for g in groups] == [
+        ("Base", 1, 2), ("Build", 3, 3), ("Base", 4, 5)]  # Base comes back later: a new group
+    assert [w["week_no"] for w in groups[0]["weeks"]] == [1, 2]
+
+
+def test_phase_groups_sum_planned_and_actual_but_future_weeks_add_no_actual():
+    weeks = [fake_week(1, "Base", "past", 10, 9), fake_week(2, "Base", "current", 20, 5),
+             fake_week(3, "Base", "future", 30, 0)]
+    (group,) = stats.phase_groups(weeks)
+    assert group["planned"] == 60
+    assert group["actual"] == 14
+
+
+def test_phase_groups_collapse_finished_weeks_except_the_last_two():
+    weeks = [fake_week(n, "Base", "past") for n in range(1, 6)] + [fake_week(6, "Base", "current"), fake_week(7, "Base", "future")]
+    (group,) = stats.phase_groups(weeks)
+    assert [w["earlier"] for w in group["weeks"]] == [True, True, True, False, False, False, False]
+    assert group["earlier"] is False  # it still has visible weeks
+    assert all("earlier" not in w for w in weeks)  # the caller's dicts are not changed
+
+
+def test_phase_groups_a_fully_earlier_group_is_earlier():
+    weeks = [fake_week(1, "Base", "past"), fake_week(2, "Base", "past"), fake_week(3, "Build", "past"),
+             fake_week(4, "Build", "past"), fake_week(5, "Peak", "current")]
+    base, build, peak = stats.phase_groups(weeks)
+    assert base["earlier"] is True and build["earlier"] is False and peak["earlier"] is False
+
+
+def test_phase_groups_current_and_future_weeks_are_never_earlier_and_keep_recent_zero():
+    weeks = [fake_week(1, "Base", "current"), fake_week(2, "Base", "future")]
+    assert [w["earlier"] for w in stats.phase_groups(weeks)[0]["weeks"]] == [False, False]
+    past = [fake_week(1, "Base", "past"), fake_week(2, "Base", "past")]
+    assert [w["earlier"] for w in stats.phase_groups(past, keep_recent=0)[0]["weeks"]] == [True, True]
+    assert stats.phase_groups([]) == []
+
+
+def test_phase_groups_blank_phase_is_named():
+    (group,) = stats.phase_groups([fake_week(1, "", "future"), fake_week(2, "  ", "future")])
+    assert group["phase"] == "No phase" and len(group["weeks"]) == 2
+
+
+@pytest.mark.parametrize(
+    "name, short",
+    [
+        ("Manchester Marathon (A-race)", "Manchester Marathon"),
+        ("Half Marathon (tune-up)", "Half Marathon"),
+        ("Dublin 10k", "Dublin 10k"),
+        ("A very long race name indeed", "A very long race na…"),
+        ("", ""),
+        ("  Spaced  ", "Spaced"),
+    ],
+)
+def test_short_race_name(name, short):
+    assert stats.short_race_name(name) == short
+    assert len(short) <= 20
+
+
+def add_week_row(conn, start, no, phase=""):
+    conn.execute("INSERT INTO plan_weeks(user_id, week_start, week_no, phase) VALUES(?,?,?,?)", (UID, start.isoformat(), no, phase))
+    conn.commit()
+
+
+def add_race_row(conn, day, name, priority="A"):
+    conn.execute("INSERT INTO races(user_id, name, race_date, priority) VALUES(?,?,?,?)", (UID, name, day.isoformat(), priority))
+    conn.commit()
+
+
+def chart_for(conn, today):
+    return stats.overview(stats.build_weeks(conn, UID, today=today))["chart"]
+
+
+def test_chart_short_labels_and_current_index(conn):
+    for i in range(3):
+        add_week_row(conn, MON + timedelta(days=7 * i), i + 1)
+    chart = chart_for(conn, today=date(2026, 11, 25))  # Wednesday of week 2
+    assert chart["short_labels"] == ["W1", "W2", "W3"]
+    assert chart["labels"][0].startswith("W1 ")  # long labels are unchanged
+    assert chart["current_index"] == 1
+
+
+def test_chart_current_index_is_none_before_and_after_the_plan(conn):
+    add_week_row(conn, MON, 1)
+    assert chart_for(conn, today=date(2026, 11, 1))["current_index"] is None
+    assert chart_for(conn, today=date(2027, 3, 1))["current_index"] is None
+
+
+def test_chart_marks_race_weeks_and_skips_races_outside_the_plan(conn):
+    for i in range(3):
+        add_week_row(conn, MON + timedelta(days=7 * i), i + 1)
+    add_race_row(conn, date(2026, 11, 29), "Test Half (tune-up)", "B")  # Sunday of week 2
+    add_race_row(conn, date(2027, 5, 1), "Far away", "A")  # no plan week
+    chart = chart_for(conn, today=date(2026, 11, 16))
+    assert chart["races"] == [{"index": 1, "label": "Test Half", "priority": "B"}]

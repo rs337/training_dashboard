@@ -229,6 +229,127 @@ def test_dashboard_and_week_pages_render_with_data(client, conn):
     assert client.get("/races").status_code == 200
 
 
+# ---- dashboard layout ----------------------------------------------------------------------------
+def _plan_around_today(client, weeks_before, weeks_after, race=True):
+    """A plan that starts `weeks_before` Mondays ago and ends `weeks_after` weeks ahead. Returns this week's Monday."""
+    from datetime import date, timedelta
+
+    from app import plan
+
+    this_monday = plan.monday(date.today())
+    start = this_monday - timedelta(weeks=weeks_before)
+    end_sunday = this_monday + timedelta(weeks=weeks_after, days=6)
+    client.post("/plan/settings", data={"plan_start": start.isoformat()})
+    if race:
+        client.post("/races", data={"name": "Test Marathon (A-race)", "race_date": end_sunday.isoformat(),
+                                    "distance_km": "42.2", "priority": "A", "goal_time": "3:29:00"})
+    return this_monday
+
+
+def _plan_today(client, this_monday, note="TODAYNOTE-xyz", kind="tempo", km="8"):
+    from datetime import date
+
+    client.post(f"/week/{this_monday.isoformat()}/day/{date.today().weekday()}", data={"kind": kind, "distance_km": km, "note": note})
+
+
+def test_dashboard_hero_shows_this_week_with_today_marked(client):
+    monday = _plan_around_today(client, 1, 2)
+    _plan_today(client, monday)
+    page = client.get("/").text
+    assert 'id="hero"' in page and "This week" in page
+    assert page.count('<a class="day-tile') == 7
+    assert page.count("day-tile today") == 1
+    assert 'id="today-panel"' in page and "TODAYNOTE-xyz" in page  # today's note is shown in full
+    assert "Plan this week" not in page  # it has a plan
+
+
+def test_dashboard_hero_for_an_unplanned_current_week_offers_planning(client):
+    _plan_around_today(client, 1, 2)
+    page = client.get("/").text
+    assert 'id="hero"' in page and "Plan this week" in page and 'href="#fill-weeks"' in page
+    assert 'id="today-panel"' not in page
+
+
+def test_dashboard_hero_says_next_week_before_the_plan_starts(client):
+    from datetime import date, timedelta
+
+    from app import plan
+
+    nxt = plan.monday(date.today()) + timedelta(weeks=2)
+    client.post("/plan/settings", data={"plan_start": nxt.isoformat()})
+    client.post("/races", data={"name": "Later", "race_date": (nxt + timedelta(days=13)).isoformat(), "priority": "A"})
+    page = client.get("/").text
+    assert 'id="hero"' in page and "Next week" in page and 'id="today-panel"' not in page
+    assert "This week" not in page.split('id="hero"')[1].split("</section>")[0]
+
+
+def test_dashboard_without_a_current_or_future_week_has_no_hero_but_renders(client):
+    from datetime import date, timedelta
+
+    from app import plan
+
+    old = plan.monday(date.today()) - timedelta(weeks=6)
+    client.post("/plan/settings", data={"plan_start": old.isoformat()})
+    client.post("/races", data={"name": "Done", "race_date": (old + timedelta(days=14)).isoformat(), "priority": "A"})
+    response = client.get("/")
+    assert response.status_code == 200 and 'id="hero"' not in response.text
+
+
+def test_dashboard_race_strip(client):
+    assert "Add a race" in client.get("/").text
+    _plan_around_today(client, 0, 3)
+    page = client.get("/").text
+    assert "Add a race" not in page
+    assert 'class="race-chip' in page and "Test Marathon" in page and "3:29:00" in page and "days" in page
+
+
+def test_dashboard_folds_earlier_weeks_only_when_there_are_some(client):
+    _plan_around_today(client, 5, 1)  # 5 finished weeks: 3 are folded
+    page = client.get("/").text
+    assert "Show 3 earlier weeks" in page and page.count('class="earlier') >= 3
+
+
+def test_dashboard_does_not_fold_when_two_or_fewer_weeks_are_finished(client):
+    _plan_around_today(client, 2, 1)
+    page = client.get("/").text
+    assert "earlier weeks" not in page and 'id="show-earlier"' not in page
+
+
+def test_dashboard_groups_weeks_under_phase_headers(client):
+    monday = _plan_around_today(client, 1, 2)
+    from datetime import timedelta
+
+    client.post(f"/week/{monday.isoformat()}/meta", data={"phase": "Peak block", "notes": ""})
+    client.post(f"/week/{(monday + timedelta(weeks=1)).isoformat()}/meta", data={"phase": "Peak block", "notes": ""})
+    page = client.get("/").text
+    assert page.count('class="phase-head') >= 2
+    assert "Peak block" in page
+
+
+def test_base_layout_keeps_what_other_code_relies_on(client):
+    _plan_around_today(client, 1, 2)
+    page = client.get("/").text
+    assert 'class="tabbar"' in page
+    assert 'aria-current="page"' in page  # the active nav link is marked
+    assert 'href="/races"' in page and 'href="/templates"' in page
+    assert "prefers-color-scheme: dark" in client.get("/static/style.css").text
+    assert page.count('name="theme-color"') == 2  # light and dark status bar colours
+    monday = _plan_around_today(client, 1, 2)
+    week = client.get(f"/week/{monday.isoformat()}").text
+    assert 'aria-current="page"' in week
+
+
+def test_every_page_renders_after_the_restyle(client):
+    monday = _plan_around_today(client, 1, 2)
+    client.post("/templates", data={"name": "Base week"})
+    paths = ["/", "/races", "/activities", "/templates", f"/week/{monday.isoformat()}"]
+    paths.append(f"/templates/{rows('SELECT id FROM week_templates')[0]['id']}")
+    for path in paths:
+        assert client.get(path).status_code == 200, path
+    assert "icon" in client.get("/").text  # inline SVG icons replaced the emoji
+    assert "🏃" not in client.get("/").text
+
+
 # ---- week templates ------------------------------------------------------------------------------
 def _template_id():
     return rows("SELECT id FROM week_templates")[0]["id"]

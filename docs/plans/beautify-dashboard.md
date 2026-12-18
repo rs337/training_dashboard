@@ -27,6 +27,12 @@ picks up the shared look (top bar, cards, tables, buttons, badges, dark mode), b
 - **Assets:** system font. Inline SVG icons replace the emoji. No new downloads, no build step, no new
   dependencies.
 
+## Built differently from the first draft
+
+- `short_race_name` limit is 20 characters (the draft said 18, which cut its own example "Manchester Marathon").
+- On a week page the desktop nav marks "Dashboard" as current (there is no "Week" link on desktop).
+- Race labels on the charts stagger onto a second row when they would overlap (phone width).
+
 ## Schema
 
 None. No migration, no new table, nothing to back up for this feature.
@@ -40,7 +46,7 @@ The hero needs no new data: `overview["current"]` already carries `days` (plan, 
   - `current_index`: the index of the current week, or `None`.
   - `races`: `[{"index", "label", "priority"}]`, one per race whose week is in the plan.
   - `short_labels`: `"W1"`, `"W2"`, ... for the x axis. `labels` stays as it is (tooltips use `titles` anyway).
-- `short_race_name(name)`: the name up to the first `" ("`, trimmed, at most 18 characters ("Manchester Marathon
+- `short_race_name(name)`: the name up to the first `" ("`, trimmed, at most 20 characters ("Manchester Marathon
   (A-race)" becomes "Manchester Marathon"). Used for the chart markers and the race strip on phones.
 - `phase_groups(weeks, keep_recent=2)`: groups **consecutive** weeks with the same phase. A phase that comes back
   later (Build, Recovery, Build) gives separate groups. Each group has `phase`, `first_no`, `last_no`, `weeks`,

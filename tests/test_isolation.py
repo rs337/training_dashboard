@@ -451,6 +451,43 @@ def test_the_phone_tab_bar_only_links_to_your_own_current_week(world):
     assert f"/week/{this_week}" not in world.b_client.get("/").text
 
 
+def test_the_dashboard_hero_only_shows_your_own_week(world):
+    """The hero prints today's session note. Alice's note must never appear in Bob's hero, and the reverse."""
+    from datetime import date
+
+    from app import plan
+
+    this_week = plan.monday(date.today()).isoformat()
+    today_dow = date.today().weekday()
+    with db.connect() as conn:
+        for uid in (world.alice, world.bob):
+            conn.execute("DELETE FROM plan_days WHERE user_id = ? AND week_start = ?", (uid, this_week))
+            conn.execute("DELETE FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, this_week))
+        conn.execute("INSERT INTO plan_weeks(user_id, week_start, week_no, phase) VALUES(?, ?, 9, 'ALICE-HERO-PHASE')", (world.alice, this_week))
+        db.blank_days(conn, world.alice, this_week)
+        conn.execute(
+            "UPDATE plan_days SET kind = 'tempo', distance_km = 8, note = 'ALICE-TODAYNOTE' WHERE user_id = ? AND week_start = ? AND dow = ?",
+            (world.alice, this_week, today_dow),
+        )
+        conn.commit()
+    alice, bob = world.a_client.get("/").text, world.b_client.get("/").text
+    assert "ALICE-TODAYNOTE" in alice and "ALICE-HERO-PHASE" in alice and 'id="today-panel"' in alice
+    assert "ALICE-TODAYNOTE" not in bob and "ALICE-HERO-PHASE" not in bob
+    assert f'href="/week/{this_week}"' not in bob  # Bob has no plan for this week: no hero tile links to it
+    # and Bob's own plan shows up for Bob only
+    with db.connect() as conn:
+        conn.execute("INSERT INTO plan_weeks(user_id, week_start, week_no, phase) VALUES(?, ?, 4, 'BOB-HERO-PHASE')", (world.bob, this_week))
+        db.blank_days(conn, world.bob, this_week)
+        conn.execute(
+            "UPDATE plan_days SET kind = 'easy', distance_km = 5, note = 'BOB-TODAYNOTE' WHERE user_id = ? AND week_start = ? AND dow = ?",
+            (world.bob, this_week, today_dow),
+        )
+        conn.commit()
+    alice, bob = world.a_client.get("/").text, world.b_client.get("/").text
+    assert "BOB-TODAYNOTE" in bob and "BOB-TODAYNOTE" not in alice and "BOB-HERO-PHASE" not in alice
+    assert "ALICE-TODAYNOTE" not in bob
+
+
 # ---- Garmin sync -------------------------------------------------------------------------------
 def test_syncing_one_user_writes_only_that_users_rows(world):
     with db.connect() as conn:

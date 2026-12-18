@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_icons.html" as i %}
 {% block title %}Races &amp; plan · Training{% endblock %}
 
 {# A row posts all of its fields together; the server then reloads the page. #}
@@ -39,7 +40,7 @@
   {% for r in races %}
     <tr class="{{ 'past' if r.days_to_go < 0 else '' }}">
       <td class="c-name"><input name="name" value="{{ r.name }}" class="wide" {{ race_attrs(r) }}>
-        {% if r.is_end %}<div class="muted small">🏁 plan ends here</div>{% endif %}
+        {% if r.is_end %}<div class="muted small">{{ i.icon("flag", 13) }} plan ends here</div>{% endif %}
         {% if r.days_to_go >= 0 %}<div class="muted small">{{ r.days_to_go }} days to go</div>{% else %}<div class="muted small">{{ -r.days_to_go }} days ago</div>{% endif %}</td>
       <td class="c-date" data-label="Date"><input type="date" name="race_date" value="{{ r.race_date }}" {{ race_attrs(r) }}></td>
       <td class="c-dist" data-label="Distance (km)"><input type="number" name="distance_km" step="0.001" min="0" value="{{ r.distance_km if r.distance_km else '' }}"

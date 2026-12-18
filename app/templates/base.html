@@ -1,9 +1,13 @@
 <!doctype html>
+{% import "_icons.html" as i %}
+{% set path = request.url.path %}
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121a2b" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Training">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -15,13 +19,13 @@
 <body>
   <header class="topbar">
     <nav>
-      <strong>🏃 Training</strong>
-      <a href="/">Dashboard</a>
-      <a href="/races">Races &amp; plan</a>
-      <a href="/templates">Templates</a>
-      <a href="/activities">Activities</a>
-      {% if is_coach and auth_enabled() %}<a href="/team">Team</a>{% endif %}
-      {% if auth_enabled() %}<a href="/account">Account</a>{% endif %}
+      <a class="brand" href="/">{{ i.icon("logo", 22) }}<span>Training</span></a>
+      <a href="/" {% if path == '/' or path.startswith('/week/') %}aria-current="page"{% endif %}>Dashboard</a>
+      <a href="/races" {% if path == '/races' %}aria-current="page"{% endif %}>Races &amp; plan</a>
+      <a href="/templates" {% if path.startswith('/templates') %}aria-current="page"{% endif %}>Templates</a>
+      <a href="/activities" {% if path == '/activities' %}aria-current="page"{% endif %}>Activities</a>
+      {% if is_coach and auth_enabled() %}<a href="/team" {% if path in ('/team', '/invites') %}aria-current="page"{% endif %}>Team</a>{% endif %}
+      {% if auth_enabled() %}<a href="/account" {% if path.startswith('/account') %}aria-current="page"{% endif %}>Account</a>{% endif %}
     </nav>
     <div class="sync">
       {% if garmin_connected %}
@@ -30,16 +34,16 @@
       </span>
       <button hx-post="/refresh" hx-target="#sync-status" hx-swap="innerHTML"
               hx-disabled-elt="this" hx-indicator="#sync-status" aria-label="Refresh from Garmin">
-        ⟳<span class="btn-label"> Refresh from Garmin</span>
+        {{ i.icon("refresh", 16) }}<span class="btn-label"> Refresh from Garmin</span>
       </button>
       {% endif %}
       {% if auth_enabled() %}
-      <form method="post" action="/logout" class="inline hide-sm"><button class="secondary" type="submit">Sign out</button></form>
+      <form method="post" action="/logout" class="inline hide-sm"><button class="ghost" type="submit">Sign out</button></form>
       {% endif %}
     </div>
   </header>
   {% if sync_error and garmin_connected %}
-    <div class="banner error sync-banner">⚠ {{ sync_error }}</div>
+    <div class="banner error sync-banner">{{ i.icon("alert", 16) }} {{ sync_error }}</div>
   {% endif %}
   <main>
     {% block content %}{% endblock %}
@@ -48,13 +52,12 @@
     <form method="post" action="/logout" class="signout show-sm"><button class="secondary" type="submit">Sign out</button></form>
     {% endif %}
   </main>
-  {% set path = request.url.path %}
   <nav class="tabbar" aria-label="Main">
-    <a href="/" class="{{ 'on' if path == '/' }}"><span class="ico">📊</span>Dashboard</a>
-    {% if this_week %}<a href="/week/{{ this_week }}" class="{{ 'on' if path.startswith('/week/') }}"><span class="ico">📅</span>Week</a>{% endif %}
-    <a href="/templates" class="{{ 'on' if path.startswith('/templates') }}"><span class="ico">📋</span>Templates</a>
-    <a href="/races" class="{{ 'on' if path == '/races' }}"><span class="ico">🏁</span>Races</a>
-    <a href="/activities" class="{{ 'on' if path == '/activities' }}"><span class="ico">🏃</span>Activities</a>
+    <a href="/" class="{{ 'on' if path == '/' }}">{{ i.icon("dashboard", 22) }}Dashboard</a>
+    {% if this_week %}<a href="/week/{{ this_week }}" class="{{ 'on' if path.startswith('/week/') }}">{{ i.icon("calendar", 22) }}Week</a>{% endif %}
+    <a href="/templates" class="{{ 'on' if path.startswith('/templates') }}">{{ i.icon("templates", 22) }}Templates</a>
+    <a href="/races" class="{{ 'on' if path == '/races' }}">{{ i.icon("flag", 22) }}Races</a>
+    <a href="/activities" class="{{ 'on' if path == '/activities' }}">{{ i.icon("activity", 22) }}Activities</a>
   </nav>
   <script>
     // After a plan edit the server may force the mileage (e.g. Rest = 0); reflect it in the box.
