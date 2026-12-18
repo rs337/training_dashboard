@@ -3,7 +3,22 @@
 Single-user web app to plan a marathon + half-marathon build (Manchester Marathon 18 Apr 2027, half 21 Feb 2027)
 and compare the plan with what Garmin Connect actually recorded. Distances are **km** everywhere.
 
-## Where we are (20 Nov 2026)
+## Where we are (18 Dec 2026)
+
+- **Review after a 3-week break.** Multi-user steps 1 and 2 are both committed (`059084a`, `0feea64`) and pushed.
+ Live DB is v4; Garmin auto-sync works (49 activities). 8-15 Dec has no activities: real (no training), not a sync bug.
+- **The plan is the weak spot:** 7 Dec - 3 Jan has no sessions; Jan-Apr weeks only hold the long run (19 -> 35 km).
+ Half goal fixed to 1:40:00 (was a copy of the marathon's 3:29:00; backup `data/dashboard.pre-halfgoal-backup.db`).
+- **Decisions (18 Dec):**
+ - Priority is **phase one** (the user's own race build) before more multi-user work.
+ - Next feature: **week templates** ("my standard week", applied to a range of weeks), then fill the plan with it.
+ - Who plans: athletes plan their own weeks; a linked coach may also edit, marked "edited by coach".
+ - Friends' data source: **Strava OAuth** first (10 athletes, no review). No Garmin Developer Program application
+ or Strava API app exists yet.
+ - Hosting for friends: free cloud (Railway, SQLite on its volume) so the Mac can be off. Not started.
+- `README.md` is empty and untracked; write real startup notes there (the user thought they had).
+
+## Earlier status (20 Nov 2026)
 
 - Works today: plan builder, plan-vs-actual scoring, Garmin sync, races, manual activities, **per-user email + password login,
   invite links**, **phone-friendly layout**, **209 pytest tests**. Code is on GitHub (private): `rs337/training_dashboard`, branch `main`.
@@ -15,7 +30,7 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
   `tests/test_isolation.py` (checked by deliberately breaking each query's scoping). The live DB is still v3: the
   migration (with `data/dashboard.pre-v4-backup.db`) runs on the first start of the new code. A manual backup is at
   `data/dashboard.pre-multiuser-manual-backup.db`.
-- **21 Nov 2026, multi-user step 2 done (local, uncommitted): login and invites.** `app/accounts.py`: scrypt password
+- **21 Nov 2026, multi-user step 2 done (committed `0feea64`): login and invites.** `app/accounts.py`: scrypt password
   hashes, `authenticate`, invite links, team/coach lookups; routes `/login` (email + password), `/join/<token>`
   (public sign-up), `/team` (coaches), `/invites`, `/invites/<id>/revoke`, `/account`, `/account/password`.
   Session cookie is `<uid>.<epoch>.<expires>.<sig>`; changing a password bumps `users.session_epoch`, signing out every
@@ -44,7 +59,7 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
 - Still one real user, one SQLite file, one Garmin login. The data source is the blocker for friends/clients (the
   unofficial Garmin login is personal and breaks from cloud IPs; Garmin's Personal API key is personal-use only and may
   not be shared with other users; Strava allows 10 athletes without review).
-- **Next:** coach permission helper + coach UI (view/edit an athlete's plan, "edited by coach"), then manual/FIT upload
+- **Next (superseded 18 Dec, see above: phase one and week templates first):** coach permission helper + coach UI (view/edit an athlete's plan, "edited by coach"), then manual/FIT upload
   and Strava as data sources. Pitch for the trainer friend does not need Garmin: coach sets sessions, client logs them.
 - Not pushed yet / local only: check `git status` and `git log origin/main..` before assuming GitHub is current.
 
