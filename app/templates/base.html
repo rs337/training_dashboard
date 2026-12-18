@@ -18,6 +18,7 @@
       <strong>🏃 Training</strong>
       <a href="/">Dashboard</a>
       <a href="/races">Races &amp; plan</a>
+      <a href="/templates">Templates</a>
       <a href="/activities">Activities</a>
       {% if is_coach and auth_enabled() %}<a href="/team">Team</a>{% endif %}
       {% if auth_enabled() %}<a href="/account">Account</a>{% endif %}
@@ -51,6 +52,7 @@
   <nav class="tabbar" aria-label="Main">
     <a href="/" class="{{ 'on' if path == '/' }}"><span class="ico">📊</span>Dashboard</a>
     {% if this_week %}<a href="/week/{{ this_week }}" class="{{ 'on' if path.startswith('/week/') }}"><span class="ico">📅</span>Week</a>{% endif %}
+    <a href="/templates" class="{{ 'on' if path.startswith('/templates') }}"><span class="ico">📋</span>Templates</a>
     <a href="/races" class="{{ 'on' if path == '/races' }}"><span class="ico">🏁</span>Races</a>
     <a href="/activities" class="{{ 'on' if path == '/activities' }}"><span class="ico">🏃</span>Activities</a>
   </nav>

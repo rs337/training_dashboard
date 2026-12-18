@@ -71,6 +71,45 @@
 </table></div>
 <p class="muted small">Current-week status compares actual vs planned for finished days only. Within ±10% counts as on track. Weeks with no plan aren't scored.</p>
 
+{% if weeks %}
+<div class="card fill-template" id="fill-weeks">
+  <h3>Fill weeks from a template</h3>
+  {% if week_templates %}
+  <div class="add-race" id="fill-fields">
+    <label>Template
+      <select id="tpl-id" name="template_id"
+              onchange="document.getElementById('preview-btn').setAttribute('hx-get', '/templates/' + this.value + '/preview'); htmx.process(document.getElementById('preview-btn'))">
+        {% for t in week_templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>From week
+      <select name="from_week">
+        {% for w in weeks %}
+          <option value="{{ w.week_start }}" {% if w.week_start == fill_from %}selected{% endif %}>W{{ w.week_no }} · {{ w.start.strftime("%d %b") }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>To week
+      <select name="to_week">
+        {% for w in weeks %}
+          <option value="{{ w.week_start }}" {% if w.week_start == fill_to %}selected{% endif %}>W{{ w.week_no }} · {{ w.start.strftime("%d %b") }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Scale %
+      <input name="scale_pct" type="number" step="1" min="-50" max="50" value="0" class="num">
+    </label>
+    <button type="button" id="preview-btn" class="secondary"
+            hx-get="/templates/{{ week_templates[0].id }}/preview"
+            hx-include="#fill-fields" hx-target="#template-preview">Preview</button>
+  </div>
+  <div id="template-preview"></div>
+  {% else %}
+  <p class="muted">No templates yet. <a href="/templates">Create a standard week</a> first.</p>
+  {% endif %}
+</div>
+{% endif %}
+
 <script>
   const data = {{ chart_json|safe }};
   const STATUS = { on_track: "On track", ahead: "Ahead of plan", behind: "Behind plan", none: "" };

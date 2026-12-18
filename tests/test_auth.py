@@ -25,7 +25,8 @@ def sign_in(client, password=PASSWORD, next_url="/", email=OWNER_EMAIL):
 
 # ---- when it's on ---------------------------------------------------------------------
 def test_pages_redirect_to_login(client, secured):
-    for path in ("/", "/races", "/activities", "/week/2026-11-16"):
+    for path in ("/", "/races", "/activities", "/week/2026-11-16", "/templates", "/templates/1",
+                 "/templates/1/preview"):
         r = client.get(path)
         assert r.status_code == 303 and r.headers["location"].startswith("/login?next=")
 
@@ -39,7 +40,9 @@ def test_every_write_endpoint_is_blocked_without_login(client, secured):
     posts = ["/refresh", "/sync", "/races", "/races/1", "/races/1/delete", "/plan/settings",
              "/week/2026-11-16/meta", "/week/2026-11-16/day/0", "/week/2026-11-16/swap",
              "/week/2026-11-16/copy-previous", "/week/2026-11-16/clear", "/week/2026-11-16/manual",
-             "/activity/1/focus", "/activity/1/category", "/activity/1/day", "/activity/1/delete"]
+             "/activity/1/focus", "/activity/1/category", "/activity/1/day", "/activity/1/delete",
+             "/templates", "/templates/1/meta", "/templates/1/day/0", "/templates/1/duplicate",
+             "/templates/1/delete", "/templates/1/apply", "/week/2026-11-16/save-as-template"]
     for path in posts:
         assert client.post(path, data={}).status_code == 401, path
 

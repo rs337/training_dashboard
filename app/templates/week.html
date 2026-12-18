@@ -22,11 +22,30 @@
 {% if not w.has_plan %}
 <div class="banner">
   Nothing planned for this week yet. Pick a workout type and distance for each day below
-  {% if prev_week %}, or <button class="link" hx-post="/week/{{ w.week_start }}/copy-previous">copy week {{ prev_week.week_no }}'s plan</button> as a starting point{% endif %}.
+  {% if prev_week %}, or <button class="link" hx-post="/week/{{ w.week_start }}/copy-previous">copy week {{ prev_week.week_no }}'s plan</button> as a starting point{% endif %}
+  {% if week_templates %}, or apply a template below{% endif %}.
 </div>
 {% endif %}
 
 <div id="week-summary-wrap">{{ m.summary_card(w) }}</div>
+
+{% if week_templates %}
+<div class="card fill-template" id="week-fill-fields">
+  <label>Apply template…
+    <select id="week-tpl-id"
+            onchange="document.getElementById('week-preview-btn').setAttribute('hx-get', '/templates/' + this.value + '/preview'); htmx.process(document.getElementById('week-preview-btn'))">
+      {% for t in week_templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <input type="hidden" name="from_week" value="{{ w.week_start }}">
+  <input type="hidden" name="to_week" value="{{ w.week_start }}">
+  <label>Scale % <input name="scale_pct" type="number" step="1" min="-50" max="50" value="0" class="num"></label>
+  <button type="button" id="week-preview-btn" class="secondary"
+          hx-get="/templates/{{ week_templates[0].id }}/preview"
+          hx-include="#week-fill-fields" hx-target="#week-template-preview">Preview</button>
+  <div id="week-template-preview"></div>
+</div>
+{% endif %}
 
 <form class="card meta" hx-post="/week/{{ w.week_start }}/meta" hx-trigger="change" hx-swap="none">
   <label>Phase <input name="phase" value="{{ w.phase }}"></label>
@@ -36,6 +55,9 @@
       <button type="button" class="secondary" hx-post="/week/{{ w.week_start }}/copy-previous"
               hx-confirm="Replace this week's plan with week {{ prev_week.week_no }}'s plan?">Copy last week</button>
     {% endif %}
+    <button type="button" class="secondary"
+            hx-post="/week/{{ w.week_start }}/save-as-template"
+            hx-prompt="Name for this template">Save as template</button>
     {% if w.has_plan %}
       <button type="button" class="secondary" hx-post="/week/{{ w.week_start }}/clear"
               hx-confirm="Clear every planned day in this week?">Clear week</button>

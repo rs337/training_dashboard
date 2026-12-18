@@ -1,0 +1,32 @@
+{% if not changes %}
+<p class="muted">No plan weeks in that range.</p>
+{% else %}
+<form hx-post="/templates/{{ template_id }}/apply" hx-swap="none">
+  <input type="hidden" name="from_week" value="{{ from_week }}">
+  <input type="hidden" name="to_week" value="{{ to_week }}">
+  <input type="hidden" name="scale_pct" value="{{ scale_pct }}">
+  <div class="scroll"><table class="grid">
+    <thead>
+      <tr><th>Wk</th><th>Week of</th><th>What will happen</th><th>Planned km</th><th>Overwrite</th></tr>
+    </thead>
+    <tbody>
+    {% for w in changes %}
+      <tr>
+        <td>{{ w.week_no }}</td>
+        <td>{{ w.week_start }}</td>
+        <td>{{ w.summary }}</td>
+        <td>{{ w.planned_km_before|km }} → {{ w.planned_km_after|km }}</td>
+        <td>
+          {% if w.conflicts %}
+            <label><input type="checkbox" name="overwrite" value="{{ w.week_start }}"> overwrite planned days</label>
+          {% else %}
+            <span class="muted">–</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p><button type="submit">Apply</button></p>
+</form>
+{% endif %}

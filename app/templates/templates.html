@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}{% if editing %}{{ editing.name }} · {% endif %}Templates · Training{% endblock %}
+
+{% macro day_attrs(tid, d) %}hx-post="/templates/{{ tid }}/day/{{ d.dow }}" hx-trigger="change delay:300ms" hx-include="closest tr" hx-swap="none"{% endmacro %}
+
+{% block content %}
+{% if not editing %}
+<h1>Week templates</h1>
+<p class="muted">Define a standard week once, then apply it to a range of plan weeks. Sunday can be “keep” so existing long runs stay as they are.</p>
+
+<div class="scroll"><table class="grid">
+  <thead><tr><th>Name</th><th>Notes</th><th></th></tr></thead>
+  <tbody>
+  {% for t in items %}
+    <tr>
+      <td><a href="/templates/{{ t.id }}">{{ t.name }}</a></td>
+      <td class="muted">{{ t.notes }}</td>
+      <td class="actions">
+        <a href="/templates/{{ t.id }}">Edit</a>
+        <form method="post" action="/templates/{{ t.id }}/duplicate" class="inline"><button type="submit" class="secondary">Duplicate</button></form>
+        <form method="post" action="/templates/{{ t.id }}/delete" class="inline"
+              onsubmit="return confirm('Delete {{ t.name }}?')"><button type="submit" class="secondary">Delete</button></form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="3" class="muted">No templates yet. Create one below.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+
+<h2>New template</h2>
+<form class="card add-race" method="post" action="/templates">
+  <label>Name <input name="name" required placeholder="e.g. Base week"></label>
+  <label>Start from
+    <select name="from_week">
+      <option value="">Empty week</option>
+      {% for w in plan_weeks %}
+        <option value="{{ w.week_start }}">Week {{ w.week_no }} · {{ w.week_start }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Create</button>
+</form>
+
+{% else %}
+<p><a href="/templates">← Templates</a></p>
+<h1>{{ editing.name }}</h1>
+
+<form class="card meta" hx-post="/templates/{{ editing.id }}/meta" hx-trigger="change delay:300ms" hx-swap="none">
+  <label>Name <input name="name" value="{{ editing.name }}"></label>
+  <label class="grow">Notes <input name="notes" value="{{ editing.notes }}" placeholder="What this week is for…"></label>
+  <span class="actions">
+    <button type="button" class="secondary" hx-post="/templates/{{ editing.id }}/duplicate">Duplicate</button>
+    <button type="button" class="secondary" hx-post="/templates/{{ editing.id }}/delete"
+            hx-confirm="Delete {{ editing.name }}?">Delete</button>
+  </span>
+</form>
+
+<div class="scroll"><table class="grid plan stack">
+  <thead>
+    <tr><th>Day</th><th>Mode</th><th>Workout</th><th>km</th><th>Note</th><th>Gym planned</th></tr>
+  </thead>
+  <tbody>
+  {% for d in days %}
+    <tr class="{{ 'keep-row' if d.mode == 'keep' }}" data-dow="{{ d.dow }}">
+      <td class="day c-day"><strong>{{ dow_labels[d.dow] }}</strong></td>
+      <td class="c-mode" data-label="Mode">
+        <select name="mode" class="mode" {{ day_attrs(editing.id, d) }}
+                onchange="this.closest('tr').classList.toggle('keep-row', this.value === 'keep')">
+          <option value="set" {% if d.mode == 'set' %}selected{% endif %}>Set</option>
+          <option value="keep" {% if d.mode == 'keep' %}selected{% endif %}>Keep as is</option>
+        </select>
+      </td>
+      <td class="c-kind">
+        <select name="kind" class="kind kind-{{ d.kind }}" {{ day_attrs(editing.id, d) }}
+                onchange="this.className='kind kind-'+this.value">
+          {% for value, label in template_kinds %}
+            <option value="{{ value }}" {% if d.kind == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </td>
+      <td class="c-km"><input id="dist-{{ d.dow }}" name="distance_km" type="number" step="0.1" min="0" inputmode="decimal"
+                 value="{{ d.distance_km|km if d.distance_km else '' }}" placeholder="0" class="num" {{ day_attrs(editing.id, d) }}></td>
+      <td class="c-note"><input name="note" value="{{ d.note }}" class="wide" placeholder="e.g. 6-10 km" {{ day_attrs(editing.id, d) }}></td>
+      <td class="c-gym" data-label="Gym planned">
+        <select name="strength_focus" {{ day_attrs(editing.id, d) }}>
+          <option value="">–</option>
+          {% for f in STRENGTH_FOCUS %}<option value="{{ f }}" {% if d.strength_focus == f %}selected{% endif %}>{{ f }} body</option>{% endfor %}
+        </select>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted small">Changes save automatically. “Keep as is” leaves that day of the plan untouched when you apply the template. Rest and Cross-train have no distance. Race days cannot be stored in a template.</p>
+{% endif %}
+{% endblock %}

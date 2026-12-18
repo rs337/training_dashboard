@@ -1,8 +1,8 @@
 """SQLite storage. One file at data/dashboard.db; plain sqlite3, no ORM.
 
-Multi-user (schema v4): every row of user data carries a `user_id`, and it is part of every primary key. There is
-deliberately no DEFAULT for it, so a query or insert that forgets the user fails loudly instead of quietly using
-user 1. Tables that belong to no single user are `users`, `coach_athlete` and `invites`.
+Multi-user (schema v4) plus week templates (v5): every row of user data carries a `user_id`, and it is part of
+every primary key. There is deliberately no DEFAULT for it, so a query or insert that forgets the user fails
+loudly instead of quietly using user 1. Tables that belong to no single user are `users`, `coach_athlete` and `invites`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DASHBOARD_DB", ROOT / "data" / "dashboard.db"))  # override to test on a copy
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 OWNER_ID = 1  # the original single user. Owns the cached Garmin login; is who the app acts as when login is off.
 
 SCHEMA = """
@@ -114,6 +114,29 @@ CREATE TABLE IF NOT EXISTS activities (
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_activities_user_day ON activities(user_id, day);
+
+CREATE TABLE IF NOT EXISTS week_templates (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    notes      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, name),
+    UNIQUE (user_id, id)          -- target of the days' composite foreign key
+);
+
+CREATE TABLE IF NOT EXISTS week_template_days (
+    user_id        INTEGER NOT NULL,
+    template_id    INTEGER NOT NULL,
+    dow            INTEGER NOT NULL CHECK (dow BETWEEN 0 AND 6),
+    mode           TEXT NOT NULL DEFAULT 'set' CHECK (mode IN ('set', 'keep')),
+    kind           TEXT NOT NULL DEFAULT 'rest',
+    distance_km    REAL NOT NULL DEFAULT 0,
+    note           TEXT NOT NULL DEFAULT '',
+    strength_focus TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, template_id, dow),
+    FOREIGN KEY (user_id, template_id) REFERENCES week_templates(user_id, id) ON DELETE CASCADE
+);
 """
 
 # ---- schemas before v4, kept only so old databases can still be migrated step by step -------------------
@@ -296,6 +319,41 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
         raise RuntimeError(f"v4 migration left {len(problems)} broken references; restore dashboard.pre-v4-backup.db")
 
 
+_V5_TABLES = """
+CREATE TABLE IF NOT EXISTS week_templates (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    notes      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, name),
+    UNIQUE (user_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS week_template_days (
+    user_id        INTEGER NOT NULL,
+    template_id    INTEGER NOT NULL,
+    dow            INTEGER NOT NULL CHECK (dow BETWEEN 0 AND 6),
+    mode           TEXT NOT NULL DEFAULT 'set' CHECK (mode IN ('set', 'keep')),
+    kind           TEXT NOT NULL DEFAULT 'rest',
+    distance_km    REAL NOT NULL DEFAULT 0,
+    note           TEXT NOT NULL DEFAULT '',
+    strength_focus TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, template_id, dow),
+    FOREIGN KEY (user_id, template_id) REFERENCES week_templates(user_id, id) ON DELETE CASCADE
+);
+"""
+
+
+def _migrate_to_v5(conn: sqlite3.Connection) -> None:
+    """v5: week templates. Additive only: existing rows are left exactly as they are."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'week_templates'").fetchone():
+        return
+    conn.commit()  # so the backup is a complete, consistent copy of the v4 database
+    _backup(conn, "dashboard.pre-v5-backup.db")
+    conn.executescript(_V5_TABLES)
+
+
 def init_db() -> None:
     with connect() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -311,8 +369,16 @@ def init_db() -> None:
             except Exception:
                 conn.rollback()
                 raise
-        else:
+        elif not has_data_tables or version >= 5:
             conn.executescript(SCHEMA)
+        # else: a v4 database. SCHEMA now includes the v5 tables, and creating those before the
+        # backup would skip dashboard.pre-v5-backup.db. _migrate_to_v5 creates them after backing up.
+        if has_data_tables and version < 5:
+            try:
+                _migrate_to_v5(conn)
+            except Exception:
+                conn.rollback()
+                raise
         ensure_owner(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import accounts, auth, garmin, plan, planimport, stats
+from . import accounts, auth, garmin, plan, planimport, stats, weektemplates
 from .classify import CATEGORIES, KIND_LABEL, NO_DISTANCE_KINDS, PLAN_KINDS, STRENGTH_FOCUS, category_for
 from .db import OWNER_ID, blank_days, connect, get_meta, init_db, set_meta
 
@@ -125,6 +125,7 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
         ).fetchone():
             this_week = None
         ctx.setdefault("this_week", this_week)
+        ctx.setdefault("week_templates", weektemplates.list_templates(conn, uid))
     ctx.setdefault("garmin_connected", garmin.has_login(uid))  # others get no Garmin button, banner or auto-sync
     ctx.setdefault("sync_stale", ctx["garmin_connected"] and (age is None or age > STALE_AFTER_MIN))
     ctx.setdefault("today", date.today())
@@ -140,6 +141,12 @@ def _week_or_404(weeks: list[dict], week_start: str) -> dict:
 
 def _refresh() -> Response:
     return Response(status_code=200, headers={"HX-Refresh": "true"})
+
+
+def _redirect(request: Request, url: str) -> Response:
+    if request.headers.get("HX-Request"):
+        return Response(status_code=204, headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 def _parse_date(value: str) -> date:
@@ -348,6 +355,7 @@ def dashboard(request: Request, uid: UserId):
         race["days_to_go"] = (race["date"] - today).days
     upcoming = [r for r in races if r["days_to_go"] >= 0][:4]
     overview = stats.overview(weeks)
+    fill_from, fill_to = _default_fill_range(weeks)
     return render(
         request,
         "dashboard.html",
@@ -355,6 +363,8 @@ def dashboard(request: Request, uid: UserId):
         races=upcoming,
         overview=overview,
         chart_json=json.dumps(overview["chart"]),
+        fill_from=fill_from,
+        fill_to=fill_to,
     )
 
 
@@ -370,6 +380,7 @@ def week_page(request: Request, week_start: str, uid: UserId):
         w=week,
         prev_week=weeks[idx - 1] if idx > 0 else None,
         next_week=weeks[idx + 1] if idx < len(weeks) - 1 else None,
+        weeks=weeks,
     )
 
 
@@ -614,6 +625,175 @@ def clear_week(week_start: str, uid: UserId):
             "WHERE user_id = ? AND week_start = ?",
             (uid, week_start),
         )
+    return _refresh()
+
+
+# ---- week templates ------------------------------------------------------------
+def _default_fill_range(weeks: list[dict]) -> tuple[str | None, str | None]:
+    if not weeks:
+        return None, None
+    starts = [w["week_start"] for w in weeks]
+    nxt = (plan.monday(date.today()) + timedelta(days=7)).isoformat()
+    fill_from = nxt if nxt in starts else next((s for s in starts if s >= nxt), starts[-1])
+    return fill_from, starts[-1]
+
+
+def _template_or_404(conn, uid: int, template_id: int) -> dict:
+    tpl = weektemplates.get_template(conn, uid, template_id)
+    if tpl is None:
+        raise HTTPException(404, "No such template")
+    return tpl
+
+
+def _template_http_error(exc: weektemplates.TemplateError) -> HTTPException:
+    status = 404 if str(exc) == "No such plan week" else 422
+    return HTTPException(status, str(exc))
+
+
+@app.get("/templates", response_class=HTMLResponse)
+def templates_page(request: Request, uid: UserId):
+    with connect() as conn:
+        items = weektemplates.list_templates(conn, uid)
+        weeks = [dict(r) for r in conn.execute(
+            "SELECT week_start, week_no FROM plan_weeks WHERE user_id = ? ORDER BY week_start", (uid,)
+        )]
+    return render(request, "templates.html", items=items, plan_weeks=weeks, editing=None)
+
+
+@app.post("/templates")
+def create_template(uid: UserId, name: str = Form(""), from_week: str = Form("")):
+    try:
+        with connect() as conn:
+            tid = weektemplates.create_template(conn, uid, name, from_week=from_week or None)
+    except weektemplates.TemplateError as exc:
+        raise _template_http_error(exc) from None
+    return RedirectResponse(f"/templates/{tid}", status_code=303)
+
+
+@app.get("/templates/{template_id}", response_class=HTMLResponse)
+def template_editor(request: Request, template_id: int, uid: UserId):
+    with connect() as conn:
+        tpl = _template_or_404(conn, uid, template_id)
+        days = weektemplates.template_days(conn, uid, template_id)
+        items = weektemplates.list_templates(conn, uid)
+        weeks = [dict(r) for r in conn.execute(
+            "SELECT week_start, week_no FROM plan_weeks WHERE user_id = ? ORDER BY week_start", (uid,)
+        )]
+    return render(
+        request, "templates.html", items=items, plan_weeks=weeks, editing=tpl, days=days,
+        template_kinds=weektemplates.TEMPLATE_KINDS, dow_labels=weektemplates.DOW_LABELS,
+    )
+
+
+@app.post("/templates/{template_id}/meta")
+def save_template_meta(template_id: int, uid: UserId, name: str = Form(""), notes: str = Form("")):
+    try:
+        with connect() as conn:
+            if not weektemplates.rename_template(conn, uid, template_id, name, notes):
+                raise HTTPException(404, "No such template")
+    except weektemplates.TemplateError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return Response(status_code=204)
+
+
+@app.post("/templates/{template_id}/day/{dow}")
+def save_template_day(
+    template_id: int,
+    dow: int,
+    uid: UserId,
+    mode: str = Form("set"),
+    kind: str = Form("rest"),
+    distance_km: str = Form(""),
+    note: str = Form(""),
+    strength_focus: str = Form(""),
+):
+    try:
+        with connect() as conn:
+            result = weektemplates.save_template_day(
+                conn, uid, template_id, dow, mode, kind, distance_km, note, strength_focus
+            )
+    except weektemplates.TemplateError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if result is None:
+        raise HTTPException(404)
+    response = Response(status_code=204)
+    if result:
+        response.headers["HX-Trigger"] = json.dumps({"distSet": {"dow": dow, "value": 0}})
+    return response
+
+
+@app.post("/templates/{template_id}/duplicate")
+def duplicate_template(request: Request, template_id: int, uid: UserId):
+    with connect() as conn:
+        new_id = weektemplates.duplicate_template(conn, uid, template_id)
+    if new_id is None:
+        raise HTTPException(404, "No such template")
+    return _redirect(request, f"/templates/{new_id}")
+
+
+@app.post("/templates/{template_id}/delete")
+def delete_template(request: Request, template_id: int, uid: UserId):
+    with connect() as conn:
+        if not weektemplates.delete_template(conn, uid, template_id):
+            raise HTTPException(404, "No such template")
+    return _redirect(request, "/templates")
+
+
+@app.post("/week/{week_start}/save-as-template")
+def save_week_as_template(request: Request, week_start: str, uid: UserId, name: str = Form("")):
+    name = name.strip() or request.headers.get("HX-Prompt", "").strip()
+    with connect() as conn:
+        if not conn.execute(
+            "SELECT 1 FROM plan_weeks WHERE user_id = ? AND week_start = ?", (uid, week_start)
+        ).fetchone():
+            raise HTTPException(404, "No such plan week")
+        try:
+            tid = weektemplates.create_template(conn, uid, name, from_week=week_start)
+        except weektemplates.TemplateError as exc:
+            raise _template_http_error(exc) from None
+    return _redirect(request, f"/templates/{tid}")
+
+
+def _preview_changes(uid: int, template_id: int, from_week: str, to_week: str, scale_pct: str, overwrite=None):
+    with connect() as conn:
+        _template_or_404(conn, uid, template_id)
+        try:
+            changes = weektemplates.plan_changes(conn, uid, template_id, from_week, to_week, scale_pct, overwrite)
+        except weektemplates.TemplateError as exc:
+            raise HTTPException(422, str(exc)) from None
+    return changes
+
+
+@app.get("/templates/{template_id}/preview", response_class=HTMLResponse)
+def template_preview(
+    request: Request, template_id: int, uid: UserId,
+    from_week: str = "", to_week: str = "", scale_pct: str = "0",
+):
+    changes = _preview_changes(uid, template_id, from_week, to_week, scale_pct)
+    return templates.TemplateResponse(
+        request, "_template_preview.html",
+        {
+            "changes": changes, "template_id": template_id,
+            "from_week": from_week, "to_week": to_week, "scale_pct": scale_pct,
+        },
+    )
+
+
+@app.post("/templates/{template_id}/apply")
+async def apply_week_template(request: Request, template_id: int, uid: UserId):
+    form = await request.form()
+    from_week = str(form.get("from_week") or "")
+    to_week = str(form.get("to_week") or "")
+    scale_pct = str(form.get("scale_pct") or "0")
+    overwrite = {str(v) for v in form.getlist("overwrite")}
+    with connect() as conn:
+        _template_or_404(conn, uid, template_id)
+        try:
+            result = weektemplates.apply_template(conn, uid, template_id, from_week, to_week, scale_pct, overwrite)
+        except weektemplates.TemplateError as exc:
+            raise HTTPException(422, str(exc)) from None
+    if result is None:
+        raise HTTPException(404, "No such template")
     return _refresh()
 
 

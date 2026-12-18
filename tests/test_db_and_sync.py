@@ -96,7 +96,7 @@ def test_v3_database_migrates_to_v4_as_user_1_keeping_every_row(tmp_db):
     db.init_db()
 
     with db.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         assert [(r["id"], r["email"]) for r in conn.execute("SELECT * FROM users")] == [(db.OWNER_ID, "owner@localhost")]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         for table in ("races", "plan_weeks", "plan_days", "activities"):
@@ -137,6 +137,106 @@ def test_migrated_database_works_and_a_second_start_changes_nothing(tmp_db):
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 2
         assert [tuple(r) for r in conn.execute("SELECT * FROM activities WHERE user_id = ? ORDER BY id", (db.OWNER_ID,))] == snapshot
+
+
+V4_DATABASE = """
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '', is_coach INTEGER NOT NULL DEFAULT 0,
+    session_epoch INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE coach_athlete (
+    coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    athlete_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (coach_id, athlete_id), CHECK (coach_id <> athlete_id)
+);
+CREATE TABLE invites (
+    id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'athlete' CHECK (kind IN ('athlete', 'solo', 'coach')),
+    coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), expires TEXT NOT NULL,
+    used_by INTEGER REFERENCES users(id) ON DELETE SET NULL, used_at TEXT
+);
+CREATE TABLE user_meta (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+CREATE TABLE races (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, race_date TEXT NOT NULL, goal TEXT, distance_km REAL,
+    priority TEXT NOT NULL DEFAULT 'B', goal_time TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE plan_weeks (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, week_start TEXT NOT NULL,
+    week_no INTEGER NOT NULL, phase TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, week_start)
+);
+CREATE TABLE plan_days (
+    user_id INTEGER NOT NULL, week_start TEXT NOT NULL, dow INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'rest', distance_km REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+    strength_focus TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id, week_start, dow),
+    FOREIGN KEY (user_id, week_start) REFERENCES plan_weeks(user_id, week_start) ON DELETE CASCADE
+);
+CREATE TABLE activities (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, id INTEGER NOT NULL,
+    start_local TEXT NOT NULL, day TEXT NOT NULL, type_key TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+    distance_m REAL NOT NULL DEFAULT 0, duration_s REAL NOT NULL DEFAULT 0, avg_hr REAL, category TEXT NOT NULL,
+    category_override TEXT, strength_focus TEXT, raw_json TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'garmin',
+    day_override TEXT, PRIMARY KEY (user_id, id)
+);
+INSERT INTO users(id, email, name, is_coach) VALUES(1, 'owner@localhost', 'Owner', 1);
+INSERT INTO races(id, user_id, name, race_date, distance_km, priority, goal_time, notes)
+    VALUES(1, 1, 'Manchester Marathon', '2027-04-18', 42.195, 'A', '3:30', 'goal race');
+INSERT INTO plan_weeks VALUES(1, '2026-11-16', 1, 'Base', 'a note'), (1, '2026-11-23', 2, 'Base', '');
+INSERT INTO plan_days VALUES(1, '2026-11-16', 0, 'easy', 8, 'jog', ''), (1, '2026-11-16', 1, 'rest', 0, '', 'upper'),
+                            (1, '2026-11-23', 0, 'rest', 0, '', '');
+INSERT INTO activities(user_id, id, start_local, day, type_key, name, distance_m, duration_s, category, category_override,
+                       strength_focus, raw_json, source, day_override)
+    VALUES(1, 555, '2026-11-17 07:00:00', '2026-11-17', 'running', 'Tempo', 10000, 3000, 'run', 'extra', 'lower', '{"a":1}', 'garmin', '2026-11-18'),
+          (1, -1, '2026-11-18 12:00:00', '2026-11-18', 'strength_training', 'Gym', 0, 2400, 'strength', NULL, NULL, '{}', 'manual', NULL);
+INSERT INTO user_meta VALUES(1, 'plan_start', '2026-11-16'), (1, 'last_sync_date', '2026-11-20');
+PRAGMA user_version = 4;
+"""
+
+
+def _table_dump(conn, table):
+    return [tuple(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+
+
+def test_v4_database_migrates_to_v5_keeping_every_row_and_backing_up(tmp_db):
+    old = sqlite3.connect(tmp_db)
+    old.executescript(V4_DATABASE)
+    old.close()
+    before = sqlite3.connect(tmp_db)
+    snapshot = {t: _table_dump(before, t) for t in
+                ("users", "races", "plan_weeks", "plan_days", "activities", "user_meta")}
+    before.close()
+
+    db.init_db()
+
+    with db.connect() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"week_templates", "week_template_days"} <= tables
+        for table, rows in snapshot.items():
+            assert _table_dump(conn, table) == rows, table
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    backup_path = tmp_db.parent / "dashboard.pre-v5-backup.db"
+    assert backup_path.exists()
+    backup = sqlite3.connect(backup_path)
+    assert backup.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert backup.execute("SELECT COUNT(*) FROM activities").fetchone()[0] == 2
+    names = {r[0] for r in backup.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "week_templates" not in names
+    backup.close()
+
+    db.init_db()  # second start is a no-op
+    with db.connect() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        for table, rows in snapshot.items():
+            assert _table_dump(conn, table) == rows, table
+        assert conn.execute("SELECT COUNT(*) FROM week_templates").fetchone()[0] == 0
 
 
 def test_a_failed_v4_migration_leaves_the_v3_database_untouched(tmp_db):

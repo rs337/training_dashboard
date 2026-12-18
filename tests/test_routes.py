@@ -27,7 +27,7 @@ def seed_plan(client, start=WEEK, race_date="2026-12-06"):
 
 
 def test_empty_app_renders_every_page(client):
-    for path in ("/", "/races", "/activities"):
+    for path in ("/", "/races", "/activities", "/templates"):
         assert client.get(path).status_code == 200, path
 
 
@@ -227,3 +227,88 @@ def test_dashboard_and_week_pages_render_with_data(client, conn):
     assert client.get(f"/week/{WEEK}").status_code == 200
     assert client.get("/week/1999-01-04").status_code == 404
     assert client.get("/races").status_code == 200
+
+
+# ---- week templates ------------------------------------------------------------------------------
+def _template_id():
+    return rows("SELECT id FROM week_templates")[0]["id"]
+
+
+def test_templates_pages_render_and_creating_redirects(client):
+    seed_plan(client)
+    assert client.get("/templates").status_code == 200
+    r = client.post("/templates", data={"name": "Base week"})
+    assert r.status_code == 303
+    tid = _template_id()
+    assert r.headers["location"] == f"/templates/{tid}"
+    page = client.get(f"/templates/{tid}")
+    assert page.status_code == 200 and "Base week" in page.text
+    assert client.get("/templates/999").status_code == 404
+
+
+def test_template_day_autosave_persists_and_rest_forces_zero(client):
+    seed_plan(client)
+    client.post("/templates", data={"name": "Base week"})
+    tid = _template_id()
+    r = client.post(f"/templates/{tid}/day/0", data={
+        "mode": "set", "kind": "easy", "distance_km": "8", "note": "6-10 km", "strength_focus": "",
+    })
+    assert r.status_code == 204
+    day = rows("SELECT * FROM week_template_days WHERE template_id = ? AND dow = 0", tid)[0]
+    assert (day["kind"], day["distance_km"], day["note"]) == ("easy", 8, "6-10 km")
+    r = client.post(f"/templates/{tid}/day/1", data={"mode": "set", "kind": "rest", "distance_km": "8"})
+    assert r.status_code == 204
+    assert rows("SELECT distance_km FROM week_template_days WHERE template_id = ? AND dow = 1", tid)[0][0] == 0
+    assert "distSet" in r.headers["HX-Trigger"]
+    assert client.post(f"/templates/{tid}/day/0", data={"mode": "set", "kind": "race"}).status_code == 422
+    assert client.post("/templates/999/day/0", data={"mode": "set", "kind": "easy"}).status_code == 404
+
+
+def test_template_preview_and_apply(client):
+    seed_plan(client)
+    client.post("/templates", data={"name": "Base week"})
+    tid = _template_id()
+    client.post(f"/templates/{tid}/day/0", data={"mode": "set", "kind": "easy", "distance_km": "8", "note": "6-10 km"})
+    client.post(f"/templates/{tid}/day/6", data={"mode": "keep", "kind": "rest", "distance_km": "0"})
+    preview = client.get(f"/templates/{tid}/preview", params={"from_week": WEEK, "to_week": WEEK, "scale_pct": "0"})
+    assert preview.status_code == 200
+    assert "2026-11-16" in preview.text or "16 Nov" in preview.text
+    r = client.post(f"/templates/{tid}/apply", data={"from_week": WEEK, "to_week": WEEK, "scale_pct": "0"})
+    assert r.headers["HX-Refresh"] == "true"
+    monday = day(WEEK, 0)
+    assert (monday["kind"], monday["distance_km"], monday["note"]) == ("easy", 8, "6-10 km")
+
+
+def test_template_preview_rejects_bad_ranges_and_pcts(client):
+    seed_plan(client)
+    client.post("/templates", data={"name": "Base week"})
+    tid = _template_id()
+    assert client.get(f"/templates/{tid}/preview", params={
+        "from_week": "2026-11-23", "to_week": WEEK, "scale_pct": "0"}).status_code == 422
+    assert client.get(f"/templates/{tid}/preview", params={
+        "from_week": "2026-11-17", "to_week": WEEK, "scale_pct": "0"}).status_code == 422  # not a Monday
+    assert client.get(f"/templates/{tid}/preview", params={
+        "from_week": WEEK, "to_week": WEEK, "scale_pct": "80"}).status_code == 422
+    assert client.post(f"/templates/{tid}/apply", data={
+        "from_week": WEEK, "to_week": WEEK, "scale_pct": "-51"}).status_code == 422
+
+
+def test_week_page_offers_apply_and_save_as_template(client):
+    seed_plan(client)
+    client.post("/templates", data={"name": "Base week"})
+    text = client.get(f"/week/{WEEK}").text
+    assert "Apply template" in text
+    assert "Save as template" in text
+    r = client.post(f"/week/{WEEK}/save-as-template", data={"name": "From this week"})
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/templates/")
+
+
+def test_duplicate_template_name_is_rejected(client):
+    client.post("/templates", data={"name": "Base week"})
+    tid = _template_id()
+    assert client.post("/templates", data={"name": "Base week"}).status_code == 422
+    assert client.post(f"/templates/{tid}/meta", data={"name": "Base week", "notes": ""}).status_code == 204
+    client.post("/templates", data={"name": "Other"})
+    other = rows("SELECT id FROM week_templates WHERE name = 'Other'")[0]["id"]
+    assert client.post(f"/templates/{other}/meta", data={"name": "Base week", "notes": ""}).status_code == 422

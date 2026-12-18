@@ -19,7 +19,7 @@ from tests.conftest import add_activity, connect_garmin
 from tests.test_db_and_sync import FakeGarmin, garmin_activity
 
 PASSWORD = "isolation-test-password"
-DATA_TABLES = ("races", "plan_weeks", "plan_days", "activities", "user_meta")
+DATA_TABLES = ("races", "plan_weeks", "plan_days", "activities", "user_meta", "week_templates", "week_template_days")
 GLOBAL_TABLES = {"users", "coach_athlete", "invites"}  # not owned by one user (their access rules are tested below)
 
 ALICE_WEEKS = ["2026-11-16", "2026-11-23", "2026-11-30"]
@@ -50,6 +50,17 @@ def seed(conn, uid, who, weeks, race_date, activity_id, shared_id=None):
     if shared_id:
         add_activity(conn, uid, shared_id, weeks[0], km=6, name=f"{who}-SHARED")
     db.set_meta(conn, uid, "last_sync_at", "2026-11-21 08:00")
+    tid = conn.execute(
+        "INSERT INTO week_templates(user_id, name, notes) VALUES(?,?,?)",
+        (uid, f"{who}-TPL", f"{who}-TPLNOTE"),
+    ).lastrowid
+    for dow in range(7):
+        conn.execute(
+            "INSERT INTO week_template_days(user_id, template_id, dow, mode, kind, distance_km, note, strength_focus) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (uid, tid, dow, "keep" if dow == 6 else "set", "easy" if dow == 0 else "rest",
+             8 if dow == 0 else 0, f"{who}-TPLNOTE" if dow == 0 else "", ""),
+        )
     conn.commit()
     return race_id
 
@@ -106,7 +117,12 @@ def twin_world(tmp_db, secured):
         )
 
 
-def write_routes(week, race_id, activity_id, manual_id):
+def template_id(uid):
+    with db.connect() as conn:
+        return conn.execute("SELECT id FROM week_templates WHERE user_id = ?", (uid,)).fetchone()[0]
+
+
+def write_routes(week, race_id, activity_id, manual_id, template_id_):
     """Every state-changing route, aimed at the given objects."""
     return [
         (f"/races/{race_id}", {"name": "HACKED", "race_date": "2027-03-01", "priority": "A"}),
@@ -124,6 +140,15 @@ def write_routes(week, race_id, activity_id, manual_id):
         (f"/activity/{activity_id}/delete", {}),
         (f"/activity/{manual_id}/delete", {}),
         (f"/activity/{manual_id}/category", {"category": "extra"}),
+        ("/templates", {"name": "HACKED-TPL"}),
+        (f"/templates/{template_id_}/meta", {"name": "HACKED", "notes": "HACKED"}),
+        (f"/templates/{template_id_}/day/0", {"mode": "set", "kind": "long", "distance_km": "30", "note": "HACKED"}),
+        (f"/templates/{template_id_}/duplicate", {}),
+        (f"/templates/{template_id_}/delete", {}),
+        (f"/templates/{template_id_}/apply", {
+            "from_week": week, "to_week": week, "scale_pct": "0", "overwrite": week,
+        }),
+        (f"/week/{week}/save-as-template", {"name": "HACKED-FROM-WEEK"}),
     ]
 
 
@@ -137,10 +162,24 @@ def test_every_table_belongs_to_a_user_or_is_explicitly_global(conn):
             assert "user_id" in db._columns(conn, table), f"{table} has no user_id column"
 
 
-@pytest.mark.parametrize("table", ["plan_weeks", "plan_days", "activities", "user_meta"])
+@pytest.mark.parametrize("table", ["plan_weeks", "plan_days", "activities", "user_meta", "week_template_days"])
 def test_primary_keys_include_the_user(conn, table):
     keys = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})") if r["pk"]]
     assert "user_id" in keys
+
+
+def test_a_template_day_cannot_point_at_another_users_template(conn):
+    import sqlite3
+
+    bob = db.create_user(conn, "bob@example.com", "Bob")
+    alice_tpl = conn.execute(
+        "INSERT INTO week_templates(user_id, name) VALUES(?, 'ALICE-TPL')", (db.OWNER_ID,)
+    ).lastrowid
+    conn.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO week_template_days(user_id, template_id, dow) VALUES(?,?,0)", (bob, alice_tpl)
+        )
 
 
 def test_data_rows_cannot_exist_without_a_user(conn):
@@ -170,20 +209,29 @@ def test_pages_never_contain_the_other_users_data(world, viewer, other):
     client = world.clients[viewer]
     own_weeks = ALICE_WEEKS if viewer == "ALICE" else BOB_WEEKS
     other_weeks = BOB_WEEKS if viewer == "ALICE" else ALICE_WEEKS
-    paths = ["/", "/races", "/activities", "/activities?category=run", "/activities?category=strength"]
+    paths = ["/", "/races", "/activities", "/activities?category=run", "/activities?category=strength", "/templates"]
     paths += [f"/week/{w}" for w in own_weeks]
+    own_tpl = template_id(world.alice if viewer == "ALICE" else world.bob)
+    paths.append(f"/templates/{own_tpl}")
     for path in paths:
         r = client.get(path)
         assert r.status_code == 200, path
         assert other not in r.text, f"{viewer} saw {other}'s data on {path}"
     assert viewer in client.get("/races").text and viewer in client.get(f"/week/{own_weeks[0]}").text
+    assert viewer in client.get("/templates").text
     for week in other_weeks:  # a week that only the other user has does not exist for you
         assert client.get(f"/week/{week}").status_code == 404
+    other_tpl = template_id(world.bob if viewer == "ALICE" else world.alice)
+    assert client.get(f"/templates/{other_tpl}").status_code == 404
+    assert client.get(
+        f"/templates/{other_tpl}/preview",
+        params={"from_week": own_weeks[0], "to_week": own_weeks[-1], "scale_pct": "0"},
+    ).status_code == 404
 
 
 def test_overlapping_weeks_show_only_your_own_rows(twin_world):
     for client, mine, theirs in ((twin_world.a_client, "ALICE", "BOB"), (twin_world.b_client, "BOB", "ALICE")):
-        for path in ("/", f"/week/{ALICE_WEEKS[0]}", "/activities", "/races"):
+        for path in ("/", f"/week/{ALICE_WEEKS[0]}", "/activities", "/races", "/templates"):
             text = client.get(path).text
             assert mine in text and theirs not in text, path
 
@@ -198,13 +246,29 @@ def test_stats_are_computed_from_one_users_rows_only(world):
             assert not any(other in str(w["races"]) + w["phase"] + w["notes"] for w in built)
 
 
+def test_preview_of_your_template_over_someone_elses_weeks_lists_none_of_their_data(world):
+    bob_tpl = template_id(world.bob)
+    r = world.b_client.get(
+        f"/templates/{bob_tpl}/preview",
+        params={"from_week": ALICE_WEEKS[0], "to_week": ALICE_WEEKS[-1], "scale_pct": "0"},
+    )
+    assert r.status_code == 200
+    assert "ALICE" not in r.text
+
+
 def test_a_linked_coach_gets_nothing_from_the_link_alone(world):
     """Coach access comes later, behind an explicit permission check. A coach_athlete row alone grants nothing."""
     with db.connect() as conn:
         conn.execute("INSERT INTO coach_athlete(coach_id, athlete_id) VALUES(?, ?)", (world.bob, world.alice))
-    for path in ("/", "/races", "/activities", f"/week/{ALICE_WEEKS[0]}"):
+    for path in ("/", "/races", "/activities", f"/week/{ALICE_WEEKS[0]}", "/templates"):
         r = world.b_client.get(path)
         assert "ALICE" not in r.text, path
+    alice_tpl = template_id(world.alice)
+    assert world.b_client.get(f"/templates/{alice_tpl}").status_code == 404
+    assert world.b_client.get(
+        f"/templates/{alice_tpl}/preview",
+        params={"from_week": ALICE_WEEKS[0], "to_week": ALICE_WEEKS[0], "scale_pct": "0"},
+    ).status_code == 404
 
 
 def test_with_login_off_the_app_belongs_to_the_owner_only(tmp_db, monkeypatch):
@@ -226,7 +290,7 @@ def test_bob_cannot_change_alices_data_through_any_route(world):
     with db.connect() as conn:
         add_activity(conn, world.alice, manual_only_alice, ALICE_WEEKS[0], km=3, name="ALICE-MANUAL-2")
         before = dump(conn, world.alice)
-    for path, data in write_routes(ALICE_WEEKS[0], world.a_race, 1001, manual_only_alice):
+    for path, data in write_routes(ALICE_WEEKS[0], world.a_race, 1001, manual_only_alice, template_id(world.alice)):
         r = world.b_client.post(path, data=data)
         assert r.status_code < 500, (path, r.status_code)
     with db.connect() as conn:
@@ -243,13 +307,28 @@ def test_foreign_ids_are_not_found_not_silently_ignored(world):
     assert c.post(f"/week/{ALICE_WEEKS[1]}/copy-previous").status_code == 404
     assert c.post("/activity/1001/day", data={"day": "2026-11-20"}).status_code == 404
     assert c.post("/activity/1001/delete").status_code == 404
+    alice_tpl = template_id(world.alice)
+    assert c.get(f"/templates/{alice_tpl}").status_code == 404
+    assert c.get(
+        f"/templates/{alice_tpl}/preview",
+        params={"from_week": ALICE_WEEKS[0], "to_week": ALICE_WEEKS[-1], "scale_pct": "0"},
+    ).status_code == 404
+    assert c.post(f"/templates/{alice_tpl}/meta", data={"name": "x", "notes": ""}).status_code == 404
+    assert c.post(f"/templates/{alice_tpl}/day/0", data={"mode": "set", "kind": "easy"}).status_code == 404
+    assert c.post(f"/templates/{alice_tpl}/duplicate").status_code == 404
+    assert c.post(f"/templates/{alice_tpl}/delete").status_code == 404
+    assert c.post(
+        f"/templates/{alice_tpl}/apply",
+        data={"from_week": BOB_WEEKS[0], "to_week": BOB_WEEKS[0], "scale_pct": "0"},
+    ).status_code == 404
+    assert c.post(f"/week/{ALICE_WEEKS[0]}/save-as-template", data={"name": "stolen"}).status_code == 404
 
 
 def test_bob_editing_the_same_weeks_and_ids_never_touches_alice(twin_world):
     """Same week dates, same Garmin id 5000, same manual id -1: Bob's edits land on Bob's rows only."""
     with db.connect() as conn:
         before = dump(conn, twin_world.alice)
-    for path, data in write_routes(ALICE_WEEKS[0], twin_world.b_race, 5000, -1):
+    for path, data in write_routes(ALICE_WEEKS[0], twin_world.b_race, 5000, -1, template_id(twin_world.bob)):
         r = twin_world.b_client.post(path, data=data)
         assert r.status_code < 500, (path, r.status_code)
     with db.connect() as conn:
@@ -273,6 +352,18 @@ def test_bobs_edits_do_take_effect_on_bobs_rows(twin_world):
         assert conn.execute("SELECT category_override FROM activities WHERE user_id=? AND id=5000", (twin_world.bob,)).fetchone()[0] == "extra"
         assert conn.execute("SELECT COUNT(*) FROM activities WHERE user_id=? AND id=-1", (twin_world.bob,)).fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM activities WHERE user_id=? AND id=-1", (twin_world.alice,)).fetchone()[0] == 1
+    bob_tpl = template_id(twin_world.bob)
+    twin_world.b_client.post(f"/templates/{bob_tpl}/day/0", data={
+        "mode": "set", "kind": "tempo", "distance_km": "11", "note": "BOB-EDIT",
+    })
+    with db.connect() as conn:
+        assert conn.execute(
+            "SELECT note FROM week_template_days WHERE user_id=? AND template_id=? AND dow=0",
+            (twin_world.bob, bob_tpl),
+        ).fetchone()[0] == "BOB-EDIT"
+        assert conn.execute(
+            "SELECT note FROM week_template_days WHERE user_id=? AND dow=0", (twin_world.alice,)
+        ).fetchone()[0] == "ALICE-TPLNOTE"
 
 
 def test_creating_races_and_plans_belongs_to_the_creator(world):
@@ -317,6 +408,32 @@ def test_copy_previous_week_copies_your_own_days_and_changes_only_your_week(twin
         ).fetchone())
         assert tuesday(twin_world.bob) == ("tempo", 12, "BOB-DAYNOTE", "lower")
         assert tuesday(twin_world.alice) == ("rest", 0, "", "")
+
+
+def test_bob_applying_his_template_changes_only_bobs_plan_days(twin_world):
+    bob_tpl = template_id(twin_world.bob)
+    with db.connect() as conn:
+        before = dump(conn, twin_world.alice)
+        bob_before = dump(conn, twin_world.bob)
+    r = twin_world.b_client.post(
+        f"/templates/{bob_tpl}/apply",
+        data={"from_week": ALICE_WEEKS[0], "to_week": ALICE_WEEKS[0], "scale_pct": "0", "overwrite": ALICE_WEEKS[0]},
+    )
+    assert r.status_code == 200
+    with db.connect() as conn:
+        assert dump(conn, twin_world.alice) == before
+        assert dump(conn, twin_world.bob) != bob_before
+    alice_tpl = template_id(twin_world.alice)
+    with db.connect() as conn:
+        bob_mid = dump(conn, twin_world.bob)
+    r = twin_world.b_client.post(
+        f"/templates/{alice_tpl}/apply",
+        data={"from_week": ALICE_WEEKS[0], "to_week": ALICE_WEEKS[0], "scale_pct": "0", "overwrite": ALICE_WEEKS[0]},
+    )
+    assert r.status_code == 404
+    with db.connect() as conn:
+        assert dump(conn, twin_world.bob) == bob_mid
+        assert dump(conn, twin_world.alice) == before
 
 
 def test_the_phone_tab_bar_only_links_to_your_own_current_week(world):

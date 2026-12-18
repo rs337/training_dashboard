@@ -232,6 +232,17 @@ button, select, a, summary { touch-action: manipulation; }
   .acts .c-focus:not(:has(select)), .acts .c-del:not(:has(button)) { display: none; }
 }
 
+/* week templates */
+.fill-template { margin: 14px 0; }
+.fill-template h3 { margin-bottom: 10px; }
+.fill-template .add-race { margin: 0; }
+tr.keep-row td:not(.c-day):not(.c-mode) { opacity: .45; }
+tr.keep-row td:not(.c-day):not(.c-mode) input,
+tr.keep-row td:not(.c-day):not(.c-mode) select { pointer-events: none; }
+table.plan select.mode { min-width: 110px; }
+.grid td.actions { white-space: nowrap; }
+.grid td.actions form, .grid td.actions a { margin-right: 8px; }
+
 /* accounts / invites */
 input.invite-link { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .card p:first-child { margin-top: 0; }

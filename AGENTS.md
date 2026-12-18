@@ -5,18 +5,20 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
 
 ## Where we are (18 Dec 2026)
 
-- **Review after a 3-week break.** Multi-user steps 1 and 2 are both committed (`059084a`, `0feea64`) and pushed.
- Live DB is v4; Garmin auto-sync works (49 activities). 8-15 Dec has no activities: real (no training), not a sync bug.
+- **Week templates are built** (schema v5, `app/weektemplates.py`, `/templates`). Live DB is still v4 until the
+ next start of the new code: that start writes `data/dashboard.pre-v5-backup.db` and adds the two template tables.
+ Existing plan rows are left unchanged. Fill the empty weeks from a template after that (see the plan in
+ `docs/plans/week-templates.md`). Garmin auto-sync works (49 activities). 8-15 Dec has no activities: real (no training), not a sync bug.
 - **The plan is the weak spot:** 7 Dec - 3 Jan has no sessions; Jan-Apr weeks only hold the long run (19 -> 35 km).
  Half goal fixed to 1:40:00 (was a copy of the marathon's 3:29:00; backup `data/dashboard.pre-halfgoal-backup.db`).
 - **Decisions (18 Dec):**
  - Priority is **phase one** (the user's own race build) before more multi-user work.
- - Next feature: **week templates** ("my standard week", applied to a range of weeks), then fill the plan with it.
+ - Next feature: **week templates** (built), then fill the plan with it.
  - Who plans: athletes plan their own weeks; a linked coach may also edit, marked "edited by coach".
  - Friends' data source: **Strava OAuth** first (10 athletes, no review). If Strava falls through, uploading files
  exported from Garmin Connect (FIT/GPX/CSV) is an acceptable fallback. No Garmin Developer Program application
  or Strava API app exists yet.
- - Order: week templates -> README startup notes -> target paces -> load/ramp warnings -> phase two.
+ - Order: week templates (done) -> README startup notes -> target paces -> load/ramp warnings -> phase two.
  - Owner email is set to the user's real address (DB and `.env`).
  - Hosting for friends: free cloud (Railway, SQLite on its volume) so the Mac can be off. Not started.
 - `README.md` is empty and untracked; write real startup notes there (the user thought they had).
@@ -24,7 +26,7 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
 ## Earlier status (20 Nov 2026)
 
 - Works today: plan builder, plan-vs-actual scoring, Garmin sync, races, manual activities, **per-user email + password login,
-  invite links**, **phone-friendly layout**, **209 pytest tests**. Code is on GitHub (private): `rs337/training_dashboard`, branch `main`.
+  invite links**, **phone-friendly layout**, **242 pytest tests**. Code is on GitHub (private): `rs337/training_dashboard`, branch `main`.
 - Reachable from the phone over Tailscale: `https://roberts-macbook-pro.tail8f1a2a.ts.net/` (only the user's own
   devices, anywhere). The app runs on the Mac, so the Mac must be awake and the server running.
 - **21 Nov 2026, multi-user step 1 done (committed locally, `059084a`):** schema v4 (`users`, `coach_athlete`, `invites`,
@@ -192,7 +194,9 @@ uv run python -m app.garmin sync               # same as the Refresh button
 - `app/accounts.py`: passwords (scrypt), `authenticate`, invites (`create_invite`, `redeem_invite`, `can_invite`),
   `athletes_of`/`coaches_of`, and a recovery CLI. No web code; the routes are in `main.py`.
 - `tests/`: pytest. `conftest.py` gives each test a temp DB and an empty plan (the xlsx seed is disabled).
-- `app/db.py`: SQLite schema + versioned migrations (`PRAGMA user_version`, now 4). Each migration backs the DB
+- `app/weektemplates.py`: named week templates (create / duplicate / apply). A day is "set" or "keep"; race days
+  and keep days are never written. Preview and apply share `plan_changes`. Routes live in `main.py`.
+- `app/db.py`: SQLite schema + versioned migrations (`PRAGMA user_version`, now 5). Each migration backs the DB
   up to `data/dashboard.pre-vN-backup.db` first. Every data table has `user_id`; `get_meta/set_meta(conn, uid, ...)`
   use `user_meta`; `OWNER_ID = 1`. `test_isolation.py` fails if a new table lacks `user_id` and isn't whitelisted. Data file `data/dashboard.db` is gitignored.
 - `app/plan.py`: plan builder (which weeks exist, race-day auto-fill).
@@ -230,7 +234,7 @@ uv run python -m app.garmin sync               # same as the Refresh button
 
 1. Target paces (easy/tempo/HM/MP) + lap-level checks of tempo/interval sessions (needs Garmin splits).
 2. Weekly load / ramp-rate warnings (>~10% jumps, long-run share).
-3. Week templates and bulk edits ("add 2 km to every easy run in weeks 9-12").
+3. Bulk edits beyond templates ("add 2 km to every easy run in weeks 9-12").
 4. Calendar (.ics) export; pushing planned workouts to the watch (fragile).
 5. Phone access / hosting with auth and backups; drag-to-swap is mouse-only today.
 6. Race readiness / finish-time predictions; race result linking to a Garmin activity.
