@@ -22,6 +22,8 @@ def tmp_db(tmp_path, monkeypatch):
     monkeypatch.delenv("PUBLIC_URL", raising=False)
     monkeypatch.delenv("SESSION_SECRET", raising=False)
     monkeypatch.delenv("COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+    monkeypatch.delenv("ALLOW_RESTORE", raising=False)
     auth.reset_throttle()
     return tmp_path / "test.db"
 

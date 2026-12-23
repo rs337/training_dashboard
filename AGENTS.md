@@ -3,12 +3,16 @@
 Single-user web app to plan a marathon + half-marathon build (Manchester Marathon 18 Apr 2027, half 21 Feb 2027)
 and compare the plan with what Garmin Connect actually recorded. Distances are **km** everywhere.
 
-## Where we are (18 Dec 2026)
+## Where we are (23 Dec 2026)
 
-- **Week templates are built** (schema v5, `app/weektemplates.py`, `/templates`). Live DB is still v4 until the
- next start of the new code: that start writes `data/dashboard.pre-v5-backup.db` and adds the two template tables.
- Existing plan rows are left unchanged. Fill the empty weeks from a template after that (see the plan in
- `docs/plans/week-templates.md`). Garmin auto-sync works (49 activities). 8-15 Dec has no activities: real (no training), not a sync bug.
+- **Cloud hosting is built, cut-over not done yet.** Code for Railway (Dockerfile, Origin check, `REQUIRE_LOGIN`,
+ owner backup download, one-shot restore) is in the repo. Until the cut-over steps in `README.md` and
+ `docs/plans/cloud-hosting.md`, the live DB is still `data/dashboard.db` on the Mac (schema v4 until the next
+ start of this code, which writes `data/dashboard.pre-v5-backup.db`). After cut-over the live DB is on Railway
+ and `data/dashboard.db` on the Mac is a development copy. Garmin sync stays Mac-only until a later laptop-push plan.
+- **Week templates are built** (schema v5, `app/weektemplates.py`, `/templates`). Fill the empty weeks from a
+ template (see `docs/plans/week-templates.md`). Garmin auto-sync works (49 activities). 8-15 Dec has no
+ activities: real (no training), not a sync bug.
 - **The plan is the weak spot:** 7 Dec - 3 Jan has no sessions; Jan-Apr weeks only hold the long run (19 -> 35 km).
  Half goal fixed to 1:40:00 (was a copy of the marathon's 3:29:00; backup `data/dashboard.pre-halfgoal-backup.db`).
 - **Decisions (18 Dec):**
@@ -20,8 +24,8 @@ and compare the plan with what Garmin Connect actually recorded. Distances are *
  or Strava API app exists yet.
  - Order: week templates (done) -> README startup notes -> target paces -> load/ramp warnings -> phase two.
  - Owner email is set to the user's real address (DB and `.env`).
- - Hosting for friends: free cloud (Railway, SQLite on its volume) so the Mac can be off. Not started.
-- `README.md` is empty and untracked; write real startup notes there (the user thought they had).
+ - Hosting: Railway Free for the owner's own use (see `docs/plans/cloud-hosting.md`). Friends wait on GDPR items.
+- `README.md` has startup, Railway, cut-over and backup notes.
 
 ## Earlier status (20 Nov 2026)
 
@@ -174,9 +178,11 @@ uv run python -m app.garmin sync               # same as the Refresh button
   anyone on that network can reach the login page; do not leave it like this).
 - Env `DASHBOARD_PASSWORD`: turns login on (`app/auth.py`) and is the owner's first password. `SESSION_SECRET` also
   turns login on and is the signing key. Both unset = no login, the app acts as the owner (localhost only; a warning
-  is logged). `OWNER_EMAIL`/`OWNER_NAME`: the owner account's email/name when it is first created or migrated.
-  `PUBLIC_URL`: the base address for invite links (default: the address you opened the page with). Copy `.env.example`
-  to `.env` (gitignored). Also `COOKIE_SECURE=1`.
+  is logged). `REQUIRE_LOGIN=1`: refuse to start if neither password nor secret is set (cloud). `OWNER_EMAIL`/`OWNER_NAME`:
+  the owner account's email/name when it is first created or migrated. `PUBLIC_URL`: the base address for invite links
+  (default: the address you opened the page with); when set, POST requests whose Origin/Referer is not that origin
+  get 403. Copy `.env.example` to `.env` (gitignored). Also `COOKIE_SECURE=1`. `ALLOW_RESTORE=1`: owner can upload a
+  backup on the Account page (cut-over only). `TZ`: server timezone (`Europe/Dublin` in the cloud).
 - Env `SYNC_INTERVAL_MIN` (default 30, `0` = off): background Garmin sync while the server runs.
 - Env `DASHBOARD_DB=/path/to/copy.db`: point the app at a different SQLite file. **Use this to test anything
   destructive on a copy**; never experiment on the real DB.
@@ -188,7 +194,8 @@ uv run python -m app.garmin sync               # same as the Refresh button
 
 - `app/main.py`: all routes, template filters, background sync loop. HTMX pattern: inputs autosave via `hx-post`
   with `hx-swap="none"`; actions that change totals return `HX-Refresh: true` (see `_refresh()`).
-- `app/auth.py`: signed-cookie sessions (30 days, `<uid>.<epoch>.<expires>.<sig>`), login middleware, throttle.
+- `app/auth.py`: signed-cookie sessions (30 days, `<uid>.<epoch>.<expires>.<sig>`), login middleware, throttle,
+  `REQUIRE_LOGIN` startup check, Origin check when `PUBLIC_URL` is set.
   Sets `request.state.user_id`; routes take `uid: UserId` (dependency `current_user_id`). Never read a user id from
   the request body/URL. Public paths: `/login`, `/join/*`, `/static/*`, `/healthz`.
 - `app/accounts.py`: passwords (scrypt), `authenticate`, invites (`create_invite`, `redeem_invite`, `can_invite`),
@@ -240,6 +247,6 @@ uv run python -m app.garmin sync               # same as the Refresh button
 2. Weekly load / ramp-rate warnings (>~10% jumps, long-run share).
 3. Bulk edits beyond templates ("add 2 km to every easy run in weeks 9-12").
 4. Calendar (.ics) export; pushing planned workouts to the watch (fragile).
-5. Phone access / hosting with auth and backups; drag-to-swap is mouse-only today.
+5. Cut-over to Railway (see README); laptop Garmin push-sync; drag-to-swap is mouse-only today.
 6. Race readiness / finish-time predictions; race result linking to a Garmin activity.
 7. More tests (UI/browser level; the data layer and routes are covered).

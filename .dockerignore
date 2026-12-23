@@ -1,0 +1,9 @@
+data/
+.env
+.venv/
+tests/
+.git/
+__pycache__/
+*.db
+.cursor/
+docs/

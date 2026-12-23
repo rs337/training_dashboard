@@ -393,7 +393,12 @@ def test_invites_and_joining_are_disabled_when_login_is_off(client, monkeypatch)
 
 def test_invite_link_uses_public_url_when_configured(client, secured, monkeypatch):
     monkeypatch.setenv("PUBLIC_URL", "https://dash.example.ts.net/")
-    assert 'value="https://dash.example.ts.net/join/' in owner_client(client).post("/invites", data={"kind": "athlete"}).text
+    headers = {"Origin": "https://dash.example.ts.net"}
+    assert sign_in(client, OWNER, SHARED).status_code == 403  # Origin check is on with PUBLIC_URL
+    assert client.post("/login", data={"email": OWNER, "password": SHARED}, headers=headers).status_code == 303
+    assert 'value="https://dash.example.ts.net/join/' in client.post(
+        "/invites", data={"kind": "athlete"}, headers=headers
+    ).text
 
 
 def test_withdrawn_invites_stop_working(client, conn, secured):

@@ -705,6 +705,32 @@ def test_signing_out_other_devices_is_per_account(teams):
     assert teams.a_client.get("/team").status_code == 200 and teams.aa_client.get("/account").status_code == 200
 
 
+def test_only_the_owner_can_download_or_restore_the_database(world, monkeypatch, tmp_path):
+    """The backup file holds every user's data. Athletes, coaches and solo accounts are refused."""
+    monkeypatch.setenv("ALLOW_RESTORE", "1")
+    with db.connect() as conn:
+        solo = db.create_user(conn, "solo@example.com", "SOLO")
+        conn.execute("UPDATE users SET is_coach = 1 WHERE id = ?", (world.bob,))
+        athlete = db.create_user(conn, "athlete@example.com", "ATHLETE")
+        conn.execute("INSERT INTO coach_athlete(coach_id, athlete_id) VALUES(?, ?)", (world.alice, athlete))
+        conn.commit()
+        before = dump(conn, world.alice)
+    upload = tmp_path / "upload.db"
+    upload.write_bytes(b"not a database")
+    for uid in (world.bob, solo, athlete):
+        with client_for(uid) as other:
+            assert other.get("/account/backup").status_code == 403
+            r = other.post(
+                "/account/restore",
+                files={"backup": ("upload.db", upload.read_bytes(), "application/octet-stream")},
+            )
+            assert r.status_code == 403
+            assert "Download backup" not in other.get("/account").text
+    assert world.a_client.get("/account/backup").status_code == 200
+    with db.connect() as conn:
+        assert dump(conn, world.alice) == before
+
+
 def test_garmin_controls_only_appear_for_accounts_with_a_garmin_login(world):
     """No 'Refresh from Garmin' button, error banner or background sync for someone who has no Garmin login."""
     connect_garmin(world.alice)

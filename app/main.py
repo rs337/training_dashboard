@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
-from . import accounts, auth, garmin, plan, planimport, stats, weektemplates
+from . import accounts, auth, db, garmin, plan, planimport, stats, weektemplates
 from .classify import CATEGORIES, KIND_LABEL, NO_DISTANCE_KINDS, PLAN_KINDS, STRENGTH_FOCUS, category_for
 from .db import OWNER_ID, blank_days, connect, get_meta, init_db, set_meta
 
@@ -52,6 +54,7 @@ async def _sync_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     auth.disabled_warning()
+    auth.enforce_require_login()
     init_db()
     with connect() as conn:
         planimport.maybe_import(conn)
@@ -65,6 +68,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Race training dashboard", lifespan=lifespan)
 app.middleware("http")(auth.require_login)
+app.middleware("http")(auth.check_origin)  # added last, so it runs first
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -299,6 +303,15 @@ def revoke_invite(invite_id: int, uid: UserId):
     return RedirectResponse("/team", status_code=303)
 
 
+def _newest_volume_backup() -> str:
+    """When the newest migration/restore backup next to the DB was written, or '' if there is none."""
+    files = list(db.DB_PATH.parent.glob("dashboard.pre-*-backup.db"))
+    if not files:
+        return ""
+    newest = max(files, key=lambda p: p.stat().st_mtime)
+    return datetime.fromtimestamp(newest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+
 def _account_page(request: Request, uid: int, message: str = "", error: str = "", status_code: int = 200):
     with connect() as conn:
         user = conn.execute("SELECT name, email, password_hash FROM users WHERE id = ?", (uid,)).fetchone()
@@ -306,6 +319,8 @@ def _account_page(request: Request, uid: int, message: str = "", error: str = ""
     response = render(
         request, "account.html", account=dict(user), coaches=coaches, message=message, error=error,
         has_password=bool(user["password_hash"]), min_password=accounts.MIN_PASSWORD,
+        is_owner=uid == OWNER_ID, allow_restore=os.environ.get("ALLOW_RESTORE") == "1",
+        newest_backup=_newest_volume_backup(),
     )
     response.status_code = status_code
     return response
@@ -335,6 +350,105 @@ def change_password(
     response = RedirectResponse("/account?changed=1", status_code=303)
     auth.set_session_cookie(request, response, uid, epoch)  # this device stays signed in; every other one is out
     return response
+
+
+def _owner_only(uid: int) -> None:
+    if uid != OWNER_ID:
+        raise HTTPException(403, "Only the owner can do that")
+
+
+def _unlink(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+@app.get("/account/backup")
+def download_backup(uid: UserId):
+    """A full copy of the SQLite file. Owner only: it holds every user's data."""
+    _owner_only(uid)
+    tmp = db.DB_PATH.parent / f"dashboard.backup-download-{os.getpid()}-{datetime.now().strftime('%H%M%S%f')}.db"
+    with connect() as src, sqlite3.connect(tmp) as dest:
+        src.backup(dest)
+    filename = f"dashboard-{date.today().isoformat()}.db"
+    return FileResponse(
+        tmp,
+        media_type="application/octet-stream",
+        filename=filename,
+        background=BackgroundTask(_unlink, tmp),
+    )
+
+
+MAX_RESTORE_BYTES = 50 * 1024 * 1024
+
+
+class RestoreError(Exception):
+    pass
+
+
+def _inspect_restore_file(path: Path) -> None:
+    header = path.read_bytes()[:16]
+    if not header.startswith(b"SQLite format 3"):
+        raise RestoreError("That file is not a SQLite database.")
+    try:
+        uploaded = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            result = uploaded.execute("PRAGMA integrity_check").fetchone()[0]
+            if result != "ok":
+                raise RestoreError("That database failed its integrity check.")
+            version = uploaded.execute("PRAGMA user_version").fetchone()[0]
+            if version > db.SCHEMA_VERSION:
+                raise RestoreError("That backup is newer than this app, so it cannot be restored.")
+            if version < 2:
+                raise RestoreError("That backup is too old to restore.")
+            tables = {r[0] for r in uploaded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "users" not in tables or uploaded.execute("SELECT 1 FROM users WHERE id = 1").fetchone() is None:
+                raise RestoreError("That backup has no owner account.")
+        finally:
+            uploaded.close()
+    except RestoreError:
+        raise
+    except sqlite3.Error:
+        raise RestoreError("That database could not be opened.") from None
+
+
+def _swap_in_restored_db(upload_path: Path) -> None:
+    with connect() as conn:
+        conn.commit()
+        db._backup(conn, "dashboard.pre-restore-backup.db")
+    os.replace(upload_path, db.DB_PATH)
+    for suffix in ("-wal", "-shm"):
+        Path(str(db.DB_PATH) + suffix).unlink(missing_ok=True)
+    init_db()
+
+
+@app.post("/account/restore", response_class=HTMLResponse)
+async def restore_backup(request: Request, uid: UserId, backup: UploadFile | None = File(None)):
+    """Replace the live DB with an uploaded backup. Off unless ALLOW_RESTORE=1 (cut-over only)."""
+    if os.environ.get("ALLOW_RESTORE") != "1":
+        raise HTTPException(404)
+    _owner_only(uid)
+    if backup is None or not backup.filename:
+        return _account_page(request, uid, error="Choose a backup file to restore.", status_code=422)
+    upload_path = db.DB_PATH.parent / "dashboard.restore-upload.tmp"
+    try:
+        size = 0
+        with upload_path.open("wb") as out:
+            while True:
+                chunk = await backup.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_RESTORE_BYTES:
+                    raise RestoreError("That file is larger than 50 MB.")
+                out.write(chunk)
+        _inspect_restore_file(upload_path)
+        _swap_in_restored_db(upload_path)
+    except RestoreError as exc:
+        _unlink(upload_path)
+        return _account_page(request, uid, error=str(exc), status_code=422)
+    except Exception:
+        _unlink(upload_path)
+        raise
+    return RedirectResponse("/login", status_code=303)
 
 
 @app.get("/healthz")

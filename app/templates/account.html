@@ -26,6 +26,28 @@
 </form>
 <p class="muted small">Changing it signs you out on every other device.</p>
 
+{% if is_owner %}
+<h2>Backup</h2>
+<div class="card">
+  <p><a class="btn" href="/account/backup">Download backup</a></p>
+  {% if newest_backup %}
+  <p class="muted small">Newest backup on the server was written {{ newest_backup }}.</p>
+  {% else %}
+  <p class="muted small">No migration or restore backup on the server yet.</p>
+  {% endif %}
+</div>
+{% if allow_restore %}
+<h2>Restore from a backup file</h2>
+<form class="card add-race" method="post" action="/account/restore" enctype="multipart/form-data">
+  <p class="muted small">This replaces everything in the live database with the uploaded file. You will need to log in again afterwards.</p>
+  <label>Backup file
+    <input type="file" name="backup" accept=".db,application/octet-stream" required>
+  </label>
+  <button type="submit">Restore</button>
+</form>
+{% endif %}
+{% endif %}
+
 <h2>Your coaches</h2>
 {% if coaches %}
 <div class="card">

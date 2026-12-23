@@ -20,7 +20,7 @@ import logging
 import os
 import time
 from contextlib import closing
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
@@ -44,6 +44,16 @@ def password() -> str:
 
 def enabled() -> bool:
     return bool(password() or os.environ.get("SESSION_SECRET"))
+
+
+def require_login_enforced() -> bool:
+    return os.environ.get("REQUIRE_LOGIN") == "1"
+
+
+def enforce_require_login() -> None:
+    """Cloud deploys set REQUIRE_LOGIN=1 so a missing password/secret cannot leave the app open."""
+    if require_login_enforced() and not enabled():
+        raise RuntimeError("REQUIRE_LOGIN=1 but neither DASHBOARD_PASSWORD nor SESSION_SECRET is set")
 
 
 def _key() -> bytes:
@@ -199,4 +209,36 @@ def logged_out() -> RedirectResponse:
 def disabled_warning() -> None:
     if not enabled():
         log.warning("DASHBOARD_PASSWORD is not set: the dashboard has NO login. Fine on localhost only.")
+
+
+# ---- Origin check (CSRF) ---------------------------------------------------------------
+ORIGIN_BLOCKED = "Request from another site was blocked"
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _origin_of(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def public_origin() -> str:
+    return _origin_of(os.environ.get("PUBLIC_URL", ""))
+
+
+async def check_origin(request: Request, call_next):
+    """When PUBLIC_URL is set, refuse state-changing requests that did not come from this site."""
+    expected = public_origin()
+    if not expected or request.method in _SAFE_METHODS:
+        return await call_next(request)
+    origin = request.headers.get("origin")
+    if origin:
+        if _origin_of(origin) == expected:
+            return await call_next(request)
+        return Response(ORIGIN_BLOCKED, status_code=403)
+    referer = request.headers.get("referer")
+    if referer and _origin_of(referer) == expected:
+        return await call_next(request)
+    return Response(ORIGIN_BLOCKED, status_code=403)
 
