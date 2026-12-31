@@ -27,7 +27,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from . import auth
-from .db import OWNER_ID, connect, init_db, token_hash
+from .db import OWNER_ID, connect, get_meta, init_db, set_meta, token_hash
 
 INVITE_DAYS = 7
 INVITE_KINDS = ("athlete", "solo", "coach")
@@ -242,6 +242,26 @@ def coaches_of(conn: sqlite3.Connection, athlete_id: int) -> list[dict]:
             (athlete_id,),
         )
     ]
+
+
+# ---- the laptop's push token -------------------------------------------------------------------------------
+def create_push_token(conn: sqlite3.Connection, uid: int) -> str:
+    """A new token for the laptop's Garmin push, replacing any earlier one. Readable only in the return value."""
+    token = secrets.token_urlsafe(32)
+    set_meta(conn, uid, "push_token_hash", token_hash(token))
+    set_meta(conn, uid, "push_token_created", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    return token
+
+
+def revoke_push_token(conn: sqlite3.Connection, uid: int) -> None:
+    conn.execute(
+        "DELETE FROM user_meta WHERE user_id = ? AND key IN ('push_token_hash', 'push_token_created')", (uid,)
+    )
+
+
+def push_token_created(conn: sqlite3.Connection, uid: int) -> str | None:
+    """When the current token was made ('YYYY-MM-DD HH:MM'), or None if there is no token."""
+    return get_meta(conn, uid, "push_token_created")
 
 
 # ---- command line (recovery) -------------------------------------------------------------------------------

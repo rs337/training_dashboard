@@ -3,13 +3,15 @@
 Single-user web app to plan a marathon + half-marathon build (Manchester Marathon 18 Apr 2027, half 21 Feb 2027)
 and compare the plan with what Garmin Connect actually recorded. Distances are **km** everywhere.
 
-## Where we are (23 Dec 2026)
+## Where we are (31 Dec 2026)
 
-- **Cloud hosting is built, cut-over not done yet.** Code for Railway (Dockerfile, Origin check, `REQUIRE_LOGIN`,
- owner backup download, one-shot restore) is in the repo. Until the cut-over steps in `README.md` and
- `docs/plans/cloud-hosting.md`, the live DB is still `data/dashboard.db` on the Mac (schema v4 until the next
- start of this code, which writes `data/dashboard.pre-v5-backup.db`). After cut-over the live DB is on Railway
- and `data/dashboard.db` on the Mac is a development copy. Garmin sync stays Mac-only until a later laptop-push plan.
+- **The live app and DB are on Railway** (cut-over done, real plan restored there). `data/dashboard.db` on the Mac is a
+  development copy. Pushing `main` to GitHub redeploys Railway: download a backup from Account first.
+- **Laptop sync is built** (`docs/plans/how-to-use-and-laptop-sync.md`). Railway has no Garmin login, so the laptop fetches
+  and sends: `uv run --env-file .env python -m app.garmin push`, or double-click `scripts/push-garmin.command`, or the
+  optional 30-minute launchd job (`deploy/com.robertsparks.garmin-push.plist`). Set-up steps are in `README.md`.
+- **Help page** (`/help`) and a "Garmin last updated ..." note on Dashboard, Week and Activities. The note shows only for the
+  owner, on a server without a Garmin login, when the last update is over 24 hours old.
 - **Week templates are built** (schema v5, `app/weektemplates.py`, `/templates`). Fill the empty weeks from a
  template (see `docs/plans/week-templates.md`). Garmin auto-sync works (49 activities). 8-15 Dec has no
  activities: real (no training), not a sync bug.
@@ -143,7 +145,7 @@ for a generic "Sync" once there are several sources; week templates and bulk edi
 uv run uvicorn app.main:app --port 8000        # http://localhost:8000 (no login unless DASHBOARD_PASSWORD is set)
 uv run --env-file .env uvicorn app.main:app --port 8000   # same, with the password etc. from .env
 ./scripts/serve.sh                             # same as above, localhost only (what start-at-login runs)
-uv run pytest                                  # ~1s; every test uses its own temp DB, never data/dashboard.db
+uv run pytest                                  # ~10s; every test uses its own temp DB, never data/dashboard.db
 uv run python -m app.garmin login              # one-off Garmin login (prompts for password/MFA); tokens -> ~/.garminconnect
 uv run python -m app.garmin sync               # same as the Refresh button
 ```
@@ -198,6 +200,13 @@ uv run python -m app.garmin sync               # same as the Refresh button
   `REQUIRE_LOGIN` startup check, Origin check when `PUBLIC_URL` is set.
   Sets `request.state.user_id`; routes take `uid: UserId` (dependency `current_user_id`). Never read a user id from
   the request body/URL. Public paths: `/login`, `/join/*`, `/static/*`, `/healthz`.
+- **`/api/` auth rule:** paths under `/api/` accept only `Authorization: Bearer <push token>`, even when login is off. Session
+  cookies are ignored there, the token is ignored everywhere else, and `/api/` skips the Origin check. The user id comes
+  from the token's row. One token per user, owner only; its SHA-256 hash and creation time are in `user_meta`
+  (`push_token_hash`, `push_token_created`). A password change does not withdraw it.
+- `app/push.py`: the laptop side of the push (standard-library HTTP). Never opens the local DB, never prints the token,
+  refuses redirects and non-https addresses except localhost. Needs `DASHBOARD_URL` and `DASHBOARD_PUSH_TOKEN` in `.env`
+  (not `PUBLIC_URL`, which on the Mac is the Tailscale address).
 - `app/accounts.py`: passwords (scrypt), `authenticate`, invites (`create_invite`, `redeem_invite`, `can_invite`),
   `athletes_of`/`coaches_of`, and a recovery CLI. No web code; the routes are in `main.py`.
 - `tests/`: pytest. `conftest.py` gives each test a temp DB and an empty plan (the xlsx seed is disabled).
@@ -209,7 +218,8 @@ uv run python -m app.garmin sync               # same as the Refresh button
 - `app/plan.py`: plan builder (which weeks exist, race-day auto-fill).
 - `app/stats.py`: plan-vs-actual scoring (`build_weeks`, `overview`), pure functions over the DB.
 - `app/garmin.py`: cached-token login (`token_dir(uid)`: `~/.garminconnect` is the owner's, nobody else may use it),
-  `sync(conn, uid)`, `run_sync(uid)` (lock + records `last_sync_error` in that user's meta).
+  `sync(conn, uid)` = `sync_window` + fetch + `store_activities` (the cloud import uses the same two), `parse_import` (checks a
+  push, all or nothing), `run_sync(uid)` (lock + records `last_sync_error` in that user's meta).
 - `app/classify.py`: Garmin type -> category (run / strength / extra), planned workout kinds.
 - `app/planimport.py`: seeds weeks/phases/races from `plan-template.xlsx` on an empty DB only. The
   spreadsheet's daily workouts were filler and are deliberately NOT imported.
@@ -247,6 +257,6 @@ uv run python -m app.garmin sync               # same as the Refresh button
 2. Weekly load / ramp-rate warnings (>~10% jumps, long-run share).
 3. Bulk edits beyond templates ("add 2 km to every easy run in weeks 9-12").
 4. Calendar (.ics) export; pushing planned workouts to the watch (fragile).
-5. Cut-over to Railway (see README); laptop Garmin push-sync; drag-to-swap is mouse-only today.
+5. `docs/plans/mobile-friendly.md` (its Help and duplicate-badge checks are listed in the laptop sync plan).
 6. Race readiness / finish-time predictions; race result linking to a Garmin activity.
 7. More tests (UI/browser level; the data layer and routes are covered).

@@ -24,6 +24,8 @@ def tmp_db(tmp_path, monkeypatch):
     monkeypatch.delenv("COOKIE_SECURE", raising=False)
     monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
     monkeypatch.delenv("ALLOW_RESTORE", raising=False)
+    monkeypatch.delenv("DASHBOARD_URL", raising=False)  # never push to the real app
+    monkeypatch.delenv("DASHBOARD_PUSH_TOKEN", raising=False)
     auth.reset_throttle()
     return tmp_path / "test.db"
 

@@ -10,6 +10,9 @@ Sessions are a signed, expiring cookie `<user id>.<epoch>.<expires>.<signature>`
 cookie cannot be edited to become someone else. The epoch is bumped when a password changes, which signs out every
 other device. Every request that gets past the middleware has `request.state.user_id`, and routes read it through
 `current_user_id`: that, and nothing the client sends, decides whose data a route touches.
+
+Paths under /api/ are for the laptop's Garmin push and work the other way round: only `Authorization: Bearer <token>`
+counts there, a session cookie is ignored, and the token is ignored everywhere else (see `require_login`).
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ log = logging.getLogger("dashboard.auth")
 
 COOKIE = "session"
 SESSION_DAYS = 30
+API_PREFIX = "/api/"
 PUBLIC_PREFIXES = ("/login", "/static/", "/healthz", "/join/")
 MAX_FAILURES, FAILURE_WINDOW_S = 5, 300  # 5 wrong passwords per client and account per 5 minutes
 MAX_FAILURES_PER_ACCOUNT = 20  # ...and 20 per account from anywhere, so guessing cannot just rotate addresses
@@ -99,6 +103,18 @@ def resolve_session(token: str | None) -> int | None:
     with closing(db.connect()) as conn:
         row = conn.execute("SELECT session_epoch FROM users WHERE id = ?", (claims[0],)).fetchone()
     return claims[0] if row is not None and row["session_epoch"] == claims[1] else None
+
+
+def resolve_push_token(authorization: str | None) -> int | None:
+    """The user whose laptop token this `Authorization` header carries, or None. Only a hash of it is stored."""
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    with closing(db.connect()) as conn:
+        row = conn.execute(
+            "SELECT user_id FROM user_meta WHERE key = 'push_token_hash' AND value = ?", (db.token_hash(token.strip()),)
+        ).fetchone()
+    return row["user_id"] if row else None
 
 
 def valid_token(token: str | None, now: float | None = None) -> bool:
@@ -171,7 +187,17 @@ def is_public(path: str) -> bool:
     return path == "/login" or any(path.startswith(p) for p in PUBLIC_PREFIXES)
 
 
+def is_api(request: Request) -> bool:
+    return request.url.path.startswith(API_PREFIX)
+
+
 async def require_login(request: Request, call_next):
+    if is_api(request):  # token only, even when login is off. No throttle: the token is 256 random bits, and a
+        uid = resolve_push_token(request.headers.get("authorization"))  # limit would let a stranger block the laptop
+        if uid is None:
+            return Response("A valid token is required", status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        request.state.user_id = uid
+        return await call_next(request)
     if is_public(request.url.path):
         return await call_next(request)
     if not enabled():
@@ -230,7 +256,8 @@ def public_origin() -> str:
 async def check_origin(request: Request, call_next):
     """When PUBLIC_URL is set, refuse state-changing requests that did not come from this site."""
     expected = public_origin()
-    if not expected or request.method in _SAFE_METHODS:
+    # /api/ ignores cookies, so another site cannot use anyone's session there, and the laptop sends no Origin.
+    if not expected or request.method in _SAFE_METHODS or is_api(request):
         return await call_next(request)
     origin = request.headers.get("origin")
     if origin:

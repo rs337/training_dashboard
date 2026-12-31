@@ -166,6 +166,7 @@ tr.dragover td { background: var(--drag-bg) !important; }
 .manual { margin-top: 16px; } .manual summary { cursor: pointer; font-weight: 600; }
 .manual-form { margin-top: 12px; }
 .manual-badge { background: var(--surface-2); color: var(--muted); }
+.dup-badge { background: var(--warn-bg); color: var(--warn); }
 input[type=date].moved { border-color: var(--k-tempo); background: var(--banner-bg); }
 
 /* --- narrow screens: tables scroll sideways instead of squashing --- */
@@ -371,7 +372,7 @@ button, select, a, summary { touch-action: manipulation; }
   .acts .c-name { grid-area: name; }
   .acts .c-type { grid-area: type; } .acts .c-km { grid-area: km; } .acts .c-time { grid-area: time; } .acts .c-hr { grid-area: hr; }
   .acts .c-cat { grid-area: cat; } .acts .c-day2 { grid-area: day2; } .acts .c-focus { grid-area: focus; }
-  .acts .c-del { grid-area: del; justify-self: end; }
+  .acts .c-del { grid-area: del; justify-self: end; text-align: right; }  /* badge above, ✕ stays in the corner */
   .acts .c-focus:not(:has(select)), .acts .c-del:not(:has(button)) { display: none; }
 }
 
@@ -386,7 +387,14 @@ table.plan select.mode { min-width: 110px; }
 .grid td.actions { white-space: nowrap; }
 .grid td.actions form, .grid td.actions a { margin-right: 8px; }
 
+/* help */
+.help { margin: 14px 0; scroll-margin-top: 70px; }  /* clear the sticky top bar when jumped to */
+.help h2 { margin: 0 0 8px; }
+.help ol { padding-left: 22px; } .help li { margin: 6px 0; }
+.banner a { color: inherit; text-decoration: underline; }
+
 /* accounts / invites */
+#laptop-sync { scroll-margin-top: 70px; }
 input.invite-link { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .card p:first-child { margin-top: 0; }
 .accountlinks { margin: 24px 0 0; }

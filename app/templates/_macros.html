@@ -44,8 +44,14 @@
   </select>
 {% endmacro %}
 
-{# One row per activity (Garmin or manual), with the controls for fixing how it is classified. #}
-{% macro activity_table(activities, empty_msg="No activities.") %}
+{# Shown in the cloud when the laptop has sent nothing for a day. `note` comes from main._garmin_note (None = no note). #}
+{% macro garmin_note(note) %}
+  {% if note %}<div class="banner garmin-note">{% if note.last %}Garmin last updated {{ note.last|when }}. Newer runs won't show until your laptop sends them.{% else %}Garmin hasn't sent anything yet.{% endif %} <a href="/help#runs"><strong>How to update</strong></a></div>{% endif %}
+{% endmacro %}
+
+{# One row per activity (Garmin or manual), with the controls for fixing how it is classified.
+   `duplicates`: ids of manual runs Garmin probably recorded too (stats.possible_duplicates). #}
+{% macro activity_table(activities, empty_msg="No activities.", duplicates=()) %}
 <div class="scroll"><table class="grid stack acts">
   <thead><tr><th>Recorded</th><th>Type</th><th>Name</th><th>km</th><th>Time</th><th>Avg HR</th><th>Counts as</th><th>Counts on</th><th>Strength focus</th><th></th></tr></thead>
   <tbody>
@@ -69,7 +75,7 @@
                hx-post="/activity/{{ a.id }}/day" hx-trigger="change" hx-swap="none">
       </td>
       <td class="c-focus" data-label="Strength focus">{% if a.category == "strength" %}{{ focus_select(a) }}{% endif %}</td>
-      <td class="c-del">{% if a.source == "manual" %}<button type="button" class="secondary" hx-post="/activity/{{ a.id }}/delete"
+      <td class="c-del">{% if a.id in duplicates %}<span class="badge dup-badge" title="Garmin also recorded a run of about this distance on this day, so it counts twice. Delete this one if they are the same run.">Possible duplicate</span> {% endif %}{% if a.source == "manual" %}<button type="button" class="secondary" hx-post="/activity/{{ a.id }}/delete"
             hx-swap="none" hx-confirm="Delete this manual activity?">✕</button>{% endif %}</td>
     </tr>
   {% else %}

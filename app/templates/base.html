@@ -24,6 +24,7 @@
       <a href="/races" {% if path == '/races' %}aria-current="page"{% endif %}>Races &amp; plan</a>
       <a href="/templates" {% if path.startswith('/templates') %}aria-current="page"{% endif %}>Templates</a>
       <a href="/activities" {% if path == '/activities' %}aria-current="page"{% endif %}>Activities</a>
+      <a href="/help" {% if path == '/help' %}aria-current="page"{% endif %}>Help</a>
       {% if is_coach and auth_enabled() %}<a href="/team" {% if path in ('/team', '/invites') %}aria-current="page"{% endif %}>Team</a>{% endif %}
       {% if auth_enabled() %}<a href="/account" {% if path.startswith('/account') %}aria-current="page"{% endif %}>Account</a>{% endif %}
     </nav>
@@ -47,8 +48,8 @@
   {% endif %}
   <main>
     {% block content %}{% endblock %}
+    <p class="muted small show-sm accountlinks">{% if auth_enabled() %}{{ user_name }} · {% if is_coach %}<a href="/team">Team</a> · {% endif %}<a href="/account">Account</a> · {% endif %}<a href="/help">Help</a></p>
     {% if auth_enabled() %}
-    <p class="muted small show-sm accountlinks">{{ user_name }} · {% if is_coach %}<a href="/team">Team</a> · {% endif %}<a href="/account">Account</a></p>
     <form method="post" action="/logout" class="signout show-sm"><button class="secondary" type="submit">Sign out</button></form>
     {% endif %}
   </main>

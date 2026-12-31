@@ -209,7 +209,7 @@ def test_pages_never_contain_the_other_users_data(world, viewer, other):
     client = world.clients[viewer]
     own_weeks = ALICE_WEEKS if viewer == "ALICE" else BOB_WEEKS
     other_weeks = BOB_WEEKS if viewer == "ALICE" else ALICE_WEEKS
-    paths = ["/", "/races", "/activities", "/activities?category=run", "/activities?category=strength", "/templates"]
+    paths = ["/", "/races", "/activities", "/activities?category=run", "/activities?category=strength", "/templates", "/help", "/account"]
     paths += [f"/week/{w}" for w in own_weeks]
     own_tpl = template_id(world.alice if viewer == "ALICE" else world.bob)
     paths.append(f"/templates/{own_tpl}")
@@ -565,6 +565,86 @@ def test_sync_banner_and_last_sync_time_are_per_user(world):
         db.set_meta(conn, world.alice, "last_sync_error", "ALICE-GARMIN-BROKEN")
     assert "ALICE-GARMIN-BROKEN" in world.a_client.get("/").text
     assert "ALICE-GARMIN-BROKEN" not in world.b_client.get("/").text
+
+
+# ---- laptop sync (push token) ----------------------------------------------------------------------
+def push_as(uid):
+    """A client with no cookie, plus the header the laptop would send for this user's token."""
+    from app import accounts
+
+    with db.connect() as conn:
+        token = accounts.create_push_token(conn, uid)
+    return TestClient(main.app, follow_redirects=False), {"Authorization": f"Bearer {token}"}
+
+
+def test_an_import_changes_only_the_token_owners_rows(twin_world):
+    """Both users have Garmin id 5000 and manual id -1. The body claims to be for Bob; the token decides."""
+    client, headers = push_as(twin_world.alice)
+    with db.connect() as conn:
+        before = dump(conn, twin_world.bob)
+    r = client.post("/api/garmin/import", headers=headers, json={
+        "user_id": twin_world.bob,
+        "activities": [
+            {**garmin_activity(5000, ALICE_WEEKS[0], km=21), "user_id": twin_world.bob},
+            {**garmin_activity(8888, ALICE_WEEKS[0]), "user_id": twin_world.bob},
+        ],
+    })
+    assert r.status_code == 200 and r.json() == {"fetched": 2, "new": 1}
+    with db.connect() as conn:
+        assert dump(conn, twin_world.bob) == before
+        km = dict(conn.execute("SELECT user_id, distance_m FROM activities WHERE id = 5000").fetchall())
+        assert km == {twin_world.alice: 21000, twin_world.bob: 6000}
+        assert [r[0] for r in conn.execute("SELECT user_id FROM activities WHERE id = 8888")] == [twin_world.alice]
+
+
+def test_a_session_cookie_cannot_redirect_an_import_to_its_own_account(twin_world):
+    _, headers = push_as(twin_world.alice)
+    with db.connect() as conn:
+        before = dump(conn, twin_world.bob)
+    r = twin_world.b_client.post(  # Bob's cookie and Alice's token together: the token decides
+        "/api/garmin/import", headers=headers, json={"activities": [garmin_activity(8888, ALICE_WEEKS[0])]}
+    )
+    assert r.status_code == 200
+    with db.connect() as conn:
+        assert dump(conn, twin_world.bob) == before
+
+
+def test_the_window_answers_for_the_tokens_user(world):
+    with db.connect() as conn:
+        db.set_meta(conn, world.alice, "last_sync_date", "2026-12-20")
+        db.set_meta(conn, world.bob, "last_sync_date", "2026-11-20")
+    client, headers = push_as(world.alice)
+    assert client.get("/api/garmin/window", headers=headers).json() == {"since": "2026-12-13"}
+    r = client.get("/api/garmin/window", headers=headers, params={"user_id": world.bob, "uid": world.bob})
+    assert r.json() == {"since": "2026-12-13"}
+
+
+def test_only_the_owner_can_create_or_withdraw_a_push_token(world):
+    client, headers = push_as(world.alice)
+    with db.connect() as conn:
+        conn.execute("UPDATE users SET is_coach = 1 WHERE id = ?", (world.bob,))
+        conn.execute("INSERT INTO coach_athlete(coach_id, athlete_id) VALUES(?, ?)", (world.bob, world.alice))
+    for path in ("/account/push-token", "/account/push-token/revoke"):
+        assert world.b_client.post(path).status_code == 403
+    assert client.get("/api/garmin/window", headers=headers).status_code == 200  # Alice's still works
+    with db.connect() as conn:
+        assert db.get_meta(conn, world.bob, "push_token_hash") is None
+
+
+def test_bob_never_sees_the_laptop_card_or_the_garmin_note(world):
+    from datetime import date
+
+    from app import plan
+
+    this_week = plan.monday(date.today()).isoformat()
+    with db.connect() as conn:  # both users were last synced long ago, and both have this week in their plan
+        for uid in (world.alice, world.bob):
+            conn.execute("INSERT OR IGNORE INTO plan_weeks(user_id, week_start, week_no) VALUES(?, ?, 9)", (uid, this_week))
+    for path in ("/", "/activities", f"/week/{this_week}"):
+        assert "garmin-note" in world.a_client.get(path).text, path
+        assert "garmin-note" not in world.b_client.get(path).text, path
+    assert "laptop-sync" in world.a_client.get("/account").text
+    assert "laptop-sync" not in world.b_client.get("/account").text
 
 
 # ---- sessions ------------------------------------------------------------------------------------

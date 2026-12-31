@@ -36,6 +36,25 @@
   <p class="muted small">No migration or restore backup on the server yet.</p>
   {% endif %}
 </div>
+
+<h2 id="laptop-sync">Laptop sync</h2>
+<div class="card">
+  <p>Lets your laptop send your Garmin activities to this app. <a href="/help#runs">How it works</a></p>
+  {% if new_token %}
+  <p><strong>Token created.</strong> Copy it into <code>.env</code> on the laptop as <code>DASHBOARD_PUSH_TOKEN</code>. This is the only time it is shown.</p>
+  <p><input class="wide invite-link" readonly value="{{ new_token }}" aria-label="New token" onclick="this.select()"></p>
+  {% endif %}
+  <p class="muted small">
+    {% if token_created %}The laptop has access: token created {{ token_created }}.{% else %}No token yet, so the laptop cannot send anything.{% endif %}
+    {% if last_sync_at %}Garmin last updated {{ last_sync_at }}.{% else %}Garmin hasn't sent anything yet.{% endif %}
+  </p>
+  <form method="post" action="/account/push-token" class="inline"
+        {% if token_created %}onsubmit="return confirm('Replace the token? The laptop stops working until you give it the new one.')"{% endif %}><button type="submit" class="{{ 'secondary' if token_created }}">{{ "Replace token" if token_created else "Create token" }}</button></form>
+  {% if token_created %}
+  <form method="post" action="/account/push-token/revoke" class="inline"><button type="submit" class="secondary">Withdraw</button></form>
+  <p class="muted small">Changing your password does not withdraw it. If the laptop is lost, press Withdraw.</p>
+  {% endif %}
+</div>
 {% if allow_restore %}
 <h2>Restore from a backup file</h2>
 <form class="card add-race" method="post" action="/account/restore" enctype="multipart/form-data">

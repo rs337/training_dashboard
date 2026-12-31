@@ -4,10 +4,11 @@
 
 {% block content %}
 <h1>Activities</h1>
+{{ m.garmin_note(garmin_note) }}
 <p class="filters">
   Show:
   <a href="/activities" class="{{ '' if category else 'active' }}">all</a>
   {% for c in CATEGORIES %}<a href="/activities?category={{ c }}" class="{{ 'active' if category == c else '' }}">{{ c }}</a>{% endfor %}
 </p>
-{{ m.activity_table(activities, "No activities yet. Click “Refresh from Garmin”.") }}
+{{ m.activity_table(activities, "No activities yet." ~ (" Click “Refresh from Garmin”." if garmin_connected else ""), duplicates) }}
 {% endblock %}

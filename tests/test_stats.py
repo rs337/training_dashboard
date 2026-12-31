@@ -299,3 +299,35 @@ def test_chart_marks_race_weeks_and_skips_races_outside_the_plan(conn):
     add_race_row(conn, date(2027, 5, 1), "Far away", "A")  # no plan week
     chart = chart_for(conn, today=date(2026, 11, 16))
     assert chart["races"] == [{"index": 1, "label": "Test Half", "priority": "B"}]
+
+
+# ---- the same run logged by hand and sent by Garmin ----------------------------------------------
+def duplicates(conn):
+    return stats.possible_duplicates([stats._enrich(r) for r in conn.execute(stats.ACTIVITIES_SQL, (UID,))])
+
+
+@pytest.mark.parametrize("manual_km, flagged", [(10, True), (11, True), (9, True), (11.1, False), (8.9, False), (0, False)])
+def test_a_manual_run_close_to_a_garmin_run_is_a_possible_duplicate(conn, manual_km, flagged):
+    add_activity(conn, UID, 5, "2026-11-17", km=10)
+    add_activity(conn, UID, -1, "2026-11-17", km=manual_km)
+    assert duplicates(conn) == ({-1} if flagged else set())
+
+
+def test_duplicates_are_matched_on_the_day_they_count_on(conn):
+    add_activity(conn, UID, 5, "2026-11-17", km=10)
+    add_activity(conn, UID, -1, "2026-11-18", km=10)
+    assert duplicates(conn) == set()
+    conn.execute("UPDATE activities SET day_override = '2026-11-18' WHERE id = 5")
+    assert duplicates(conn) == {-1}
+
+
+def test_only_a_manual_run_next_to_a_garmin_run_is_flagged(conn):
+    add_activity(conn, UID, 5, "2026-11-17", km=10)
+    add_activity(conn, UID, 6, "2026-11-17", km=10)  # two Garmin runs
+    add_activity(conn, UID, -1, "2026-11-18", km=5)
+    add_activity(conn, UID, -2, "2026-11-18", km=5)  # two manual runs
+    add_activity(conn, UID, 7, "2026-11-19", "strength_training", km=1)
+    add_activity(conn, UID, -3, "2026-11-19", "strength_training", km=1)  # gym sessions
+    add_activity(conn, UID, 8, "2026-11-20", km=10, category_override="extra")  # not counted as a run
+    add_activity(conn, UID, -4, "2026-11-20", km=10)
+    assert duplicates(conn) == set()

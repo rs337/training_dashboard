@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Help · Training{% endblock %}
+
+{% block content %}
+<h1>Help</h1>
+<p class="filters">
+  <a href="#runs">My runs aren't showing</a>
+  <a href="#week">Plan a week</a>
+  <a href="#templates">Week templates</a>
+</p>
+
+<section class="card help" id="runs">
+  <h2>My runs aren't showing</h2>
+  {% if garmin_connected %}
+  <p>This copy fetches from Garmin itself, every so often and when you open a page. To check right now, press <strong>Refresh from Garmin</strong> at the top.</p>
+  <p class="muted">{% if last_sync_at %}Garmin last updated {{ last_sync_at|when }}.{% else %}Garmin hasn't sent anything yet.{% endif %}</p>
+  {% elif is_owner %}
+  <p>Your laptop fetches your runs from Garmin and sends them here.
+    {% if last_sync_at %}Garmin last updated <strong>{{ last_sync_at|when }}</strong>.{% else %}<strong>Garmin hasn't sent anything yet.</strong>{% endif %}</p>
+  {% if not has_token %}
+  <p>The laptop has no access yet. <a href="/account#laptop-sync">Set it up on the Account page</a> first.</p>
+  {% endif %}
+  <ol>
+    <li>Make sure the run has reached the Garmin Connect app on your phone.</li>
+    <li>Open the laptop. In the project's <code>scripts</code> folder, double-click <code>push-garmin.command</code>.</li>
+    <li>When it says “Sent … activities”, reload this app on your phone.</li>
+  </ol>
+  <p>If you installed the 30-minute job, just leave the laptop open and it sends them by itself.</p>
+  <p>If it says the Garmin login expired, run this in a terminal in the project folder, then try again:<br>
+    <code>uv run python -m app.garmin login</code></p>
+  <p class="muted small">Pressing Refresh in the Mac's own copy of the dashboard does not update this app.</p>
+  {% else %}
+  <p>Garmin isn't connected for this account, so runs don't arrive by themselves. Add them by hand: open the week and use “Add an activity Garmin didn't record”.</p>
+  {% endif %}
+</section>
+
+<section class="card help" id="week">
+  <h2>Plan a week</h2>
+  <ol>
+    <li>Open a week from the Dashboard{% if this_week %}, or go to <a href="/week/{{ this_week }}">this week</a>{% endif %}.</li>
+    <li>For each day, pick a workout and a distance in km. Add a note or a gym session if you like. Changes save by themselves.</li>
+    <li>To swap two days, <span class="hide-touch">drag ⠿ from one day onto the other (on a phone, use “Swap with…”)</span><span class="show-touch">use “Swap with…” (on a computer, drag ⠿ from one day onto the other)</span>. Swapping with a rest day moves the workout there.</li>
+  </ol>
+  <p><strong>Copy last week</strong> replaces the week with the previous week's plan. <strong>Clear week</strong> empties it. Both ask first.</p>
+</section>
+
+<section class="card help" id="templates">
+  <h2>Week templates</h2>
+  <p>A template is a standard week you can use again.</p>
+  <ol>
+    <li>Create one on the <a href="/templates">Templates</a> page, or press <strong>Save as template</strong> on a week you have already planned.</li>
+    <li>For each day choose <strong>Set</strong>, which writes that workout into the week, or <strong>Keep as is</strong>, which leaves whatever the week already has.</li>
+    <li>Fill several weeks from the bottom of the <a href="/">Dashboard</a>, or a single week from its own page. Press <strong>Preview</strong> to see what would change.</li>
+    <li>Weeks with days you have already planned are only changed if you tick <strong>overwrite</strong>. Then press <strong>Apply</strong>.</li>
+  </ol>
+  <p class="muted">Race days are never changed.</p>
+</section>
+{% endblock %}

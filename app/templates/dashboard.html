@@ -9,6 +9,7 @@
 {% endmacro %}
 
 {% block content %}
+{{ m.garmin_note(garmin_note) }}
 <div class="race-strip">
   {% for r in races %}
   <div class="race-chip rc-{{ r.priority }}">

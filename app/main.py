@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 # Background Garmin sync every N minutes (0 disables). Override with SYNC_INTERVAL_MIN.
 SYNC_INTERVAL_MIN = int(os.environ.get("SYNC_INTERVAL_MIN", "30"))
 STALE_AFTER_MIN = 10  # opening a page triggers a quiet sync if the last one is older than this
+NOTE_AFTER_MIN = 24 * 60  # in the cloud, a note says so when the laptop has sent nothing for this long
 
 UserId = Annotated[int, Depends(auth.current_user_id)]  # whose data a route works on: from the session, never the request
 
@@ -74,6 +75,11 @@ templates = Jinja2Templates(directory=HERE / "templates")
 
 
 # ---- template helpers --------------------------------------------------------
+def _when(stamp: str) -> str:
+    """'2026-12-23 20:39' (how sync times are stored) -> 'Wed 23 Dec, 20:39'."""
+    return datetime.strptime(stamp, "%Y-%m-%d %H:%M").strftime("%a %d %b, %H:%M")
+
+
 def _km(value: float | None) -> str:
     if value is None:
         return "–"
@@ -104,7 +110,7 @@ def _static_version() -> int:
 
 templates.env.globals["static_v"] = _static_version
 templates.env.globals["auth_enabled"] = auth.enabled
-templates.env.filters.update(km=_km, pct=_pct, duration=_duration, pace=_pace, short_race=stats.short_race_name)
+templates.env.filters.update(when=_when, km=_km, pct=_pct, duration=_duration, pace=_pace, short_race=stats.short_race_name)
 templates.env.globals.update(
     STRENGTH_FOCUS=STRENGTH_FOCUS,
     CATEGORIES=CATEGORIES,
@@ -134,6 +140,20 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
     ctx.setdefault("sync_stale", ctx["garmin_connected"] and (age is None or age > STALE_AFTER_MIN))
     ctx.setdefault("today", date.today())
     return templates.TemplateResponse(request, name, ctx)
+
+
+def _garmin_note(conn, uid: int, week: dict | None = None) -> dict | None:
+    """The "Garmin is out of date" note, or None. Only for the owner on a server without a Garmin login (the cloud):
+    runs arrive there when the laptop sends them. On a week page, only if that week could be missing runs."""
+    if uid != OWNER_ID or garmin.has_login(uid):
+        return None
+    age = _minutes_since_sync(conn, uid)
+    if age is not None and age <= NOTE_AFTER_MIN:
+        return None
+    last = get_meta(conn, uid, "last_sync_at")
+    if week and (week["start"] > date.today() or (last and week["end"].isoformat() < last[:10])):
+        return None
+    return {"last": last}
 
 
 def _week_or_404(weeks: list[dict], week_start: str) -> dict:
@@ -312,17 +332,22 @@ def _newest_volume_backup() -> str:
     return datetime.fromtimestamp(newest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
 
 
-def _account_page(request: Request, uid: int, message: str = "", error: str = "", status_code: int = 200):
+def _account_page(
+    request: Request, uid: int, message: str = "", error: str = "", status_code: int = 200, new_token: str = ""
+):
     with connect() as conn:
         user = conn.execute("SELECT name, email, password_hash FROM users WHERE id = ?", (uid,)).fetchone()
         coaches = accounts.coaches_of(conn, uid)
+        token_created = accounts.push_token_created(conn, uid)
     response = render(
         request, "account.html", account=dict(user), coaches=coaches, message=message, error=error,
         has_password=bool(user["password_hash"]), min_password=accounts.MIN_PASSWORD,
         is_owner=uid == OWNER_ID, allow_restore=os.environ.get("ALLOW_RESTORE") == "1",
-        newest_backup=_newest_volume_backup(),
+        newest_backup=_newest_volume_backup(), token_created=token_created, new_token=new_token,
     )
     response.status_code = status_code
+    if new_token:
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -355,6 +380,23 @@ def change_password(
 def _owner_only(uid: int) -> None:
     if uid != OWNER_ID:
         raise HTTPException(403, "Only the owner can do that")
+
+
+@app.post("/account/push-token", response_class=HTMLResponse)
+def create_push_token(request: Request, uid: UserId):
+    """Create (or replace) the token the laptop uses to send Garmin activities. Shown once, in this response."""
+    _owner_only(uid)
+    with connect() as conn:
+        token = accounts.create_push_token(conn, uid)
+    return _account_page(request, uid, new_token=token)
+
+
+@app.post("/account/push-token/revoke")
+def revoke_push_token(uid: UserId):
+    _owner_only(uid)
+    with connect() as conn:
+        accounts.revoke_push_token(conn, uid)
+    return RedirectResponse("/account#laptop-sync", status_code=303)
 
 
 def _unlink(path: Path) -> None:
@@ -462,6 +504,7 @@ def healthz():
 def dashboard(request: Request, uid: UserId):
     today = date.today()
     with connect() as conn:
+        note = _garmin_note(conn, uid)
         weeks = stats.build_weeks(conn, uid)
         races = [dict(r) for r in conn.execute("SELECT * FROM races WHERE user_id = ? ORDER BY race_date, id", (uid,))]
     for race in races:
@@ -494,6 +537,7 @@ def dashboard(request: Request, uid: UserId):
         chart_json=json.dumps(overview["chart"]),
         fill_from=fill_from,
         fill_to=fill_to,
+        garmin_note=note,
     )
 
 
@@ -501,7 +545,8 @@ def dashboard(request: Request, uid: UserId):
 def week_page(request: Request, week_start: str, uid: UserId):
     with connect() as conn:
         weeks = stats.build_weeks(conn, uid)
-    week = _week_or_404(weeks, week_start)
+        week = _week_or_404(weeks, week_start)
+        note = _garmin_note(conn, uid, week)
     idx = weeks.index(week)
     return render(
         request,
@@ -510,6 +555,8 @@ def week_page(request: Request, week_start: str, uid: UserId):
         prev_week=weeks[idx - 1] if idx > 0 else None,
         next_week=weeks[idx + 1] if idx < len(weeks) - 1 else None,
         weeks=weeks,
+        garmin_note=note,
+        duplicates=stats.possible_duplicates(week["activities"]),
     )
 
 
@@ -517,9 +564,18 @@ def week_page(request: Request, week_start: str, uid: UserId):
 def activities_page(request: Request, uid: UserId, category: str = ""):
     with connect() as conn:
         rows = [stats._enrich(r) for r in conn.execute(stats.ACTIVITIES_SQL + " ORDER BY start_local DESC", (uid,))]
+        note = _garmin_note(conn, uid)
+    duplicates = stats.possible_duplicates(rows)
     if category in CATEGORIES:
         rows = [r for r in rows if r["category"] == category]
-    return render(request, "activities.html", activities=rows, category=category)
+    return render(request, "activities.html", activities=rows, category=category, garmin_note=note, duplicates=duplicates)
+
+
+@app.get("/help", response_class=HTMLResponse)
+def help_page(request: Request, uid: UserId):
+    with connect() as conn:
+        has_token = accounts.push_token_created(conn, uid) is not None
+    return render(request, "help.html", is_owner=uid == OWNER_ID, has_token=has_token)
 
 
 @app.get("/races", response_class=HTMLResponse)
@@ -565,6 +621,40 @@ def sync_quietly(uid: UserId):
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **result}
+
+
+# ---- laptop push (/api/: bearer token only, see auth.require_login) ------------------------------
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+
+async def _import_body(request: Request) -> bytes:
+    """The request body, refused as soon as it passes the limit instead of being read whole into memory."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_IMPORT_BYTES:
+            raise HTTPException(422, "At most 5 MB at a time")
+    return bytes(body)
+
+
+@app.get("/api/garmin/window")
+def garmin_window(uid: UserId):
+    """How far back the laptop should fetch, so it needs no database of its own."""
+    with connect() as conn:
+        return {"since": garmin.sync_window(conn, uid).isoformat()}
+
+
+@app.post("/api/garmin/import")
+def garmin_import(uid: UserId, body: Annotated[bytes, Depends(_import_body)]):
+    """Store activities the laptop fetched. All or nothing: one bad activity and nothing is written."""
+    try:
+        activities = garmin.parse_import(body)
+    except garmin.BadActivities as exc:
+        raise HTTPException(422, str(exc)) from None
+    with connect() as conn:  # one transaction
+        result = garmin.store_activities(conn, uid, activities)
+        set_meta(conn, uid, "last_sync_error", "")
+    return result
 
 
 # ---- races & plan range --------------------------------------------------------

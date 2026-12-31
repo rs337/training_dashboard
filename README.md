@@ -18,13 +18,13 @@ cp data/dashboard.db /tmp/dash-copy.db
 DASHBOARD_DB=/tmp/dash-copy.db uv run uvicorn app.main:app --port 8001
 ```
 
-The real database is `data/dashboard.db` until cut-over (below). After cut-over the live copy is on Railway, and the Mac file is a development copy.
+The live database is on Railway. `data/dashboard.db` on the Mac is a development copy.
 
 ### Phone on the Mac (Tailscale)
 
 The app listens on localhost. `tailscale serve --bg 8000` publishes an `https://<mac>.<tailnet>.ts.net` URL that only your devices can open. Set `COOKIE_SECURE=1` in `.env`. The Mac must be awake and the server running. Start-at-login is optional: see `AGENTS.md`.
 
-Garmin sync (`uv run python -m app.garmin login`, then the Refresh button) uses cached tokens in `~/.garminconnect`. That login stays on the Mac.
+Garmin sync (`uv run python -m app.garmin login`, then the Refresh button) uses cached tokens in `~/.garminconnect`. That login stays on the Mac. Refresh only updates the Mac's own copy: to update the app on Railway, use the laptop sync below.
 
 ## Tests
 
@@ -55,7 +55,41 @@ The cloud copy is meant to be the only live database, so the phone can reach the
 
 The image is the `Dockerfile` (Python 3.12, `tzdata`, `uv sync --frozen --no-dev`). The service sleeps when idle; the first open after a quiet spell can take a few seconds, and occasionally shows a 502 that a refresh fixes.
 
-Garmin sync is Mac-only for now. The cloud app hides the Garmin controls because there are no cached tokens there. Until a laptop push-sync exists, activities after cut-over are logged by hand.
+The cloud app has no Garmin login, so it hides the Refresh button. Runs arrive through the laptop sync below.
+
+## Laptop sync (Garmin to Railway)
+
+The laptop fetches from Garmin with its cached login and sends the activities to the cloud app. Set it up once:
+
+1. If you have not logged in to Garmin on this Mac: `uv run python -m app.garmin login`.
+2. In the Railway app, open Account, find **Laptop sync** and press **Create token**. It is shown once.
+3. Add both to `.env` on the Mac:
+
+   ```
+   DASHBOARD_URL=https://<name>.up.railway.app
+   DASHBOARD_PUSH_TOKEN=<the token>
+   ```
+
+Then double-click `scripts/push-garmin.command`, or run `uv run --env-file .env python -m app.garmin push`. It prints, for example, "Sent 6 activities, 2 new". Sending the same activities again is harmless, and your tags and manual activities are kept.
+
+**Run it every 30 minutes** (optional, while the Mac is awake):
+
+```
+mkdir -p ~/Library/Logs ~/Library/LaunchAgents
+cp deploy/com.robertsparks.garmin-push.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.robertsparks.garmin-push.plist
+```
+
+Log: `~/Library/Logs/garmin-push.log`. To remove it:
+
+```
+launchctl bootout gui/$(id -u)/com.robertsparks.garmin-push
+rm ~/Library/LaunchAgents/com.robertsparks.garmin-push.plist
+```
+
+**Withdraw the laptop's access:** Account, Laptop sync, **Withdraw**. Do this if the laptop is lost. Changing your password does not withdraw the token. **Replace token** makes a new one and stops the old one. Restoring an older backup also brings back the token it held, so withdraw it again afterwards.
+
+A run you logged by hand that also arrives from Garmin counts twice. It gets a "Possible duplicate" badge in the activity table; delete the manual one if they are the same run.
 
 ## Cut-over (once)
 
@@ -76,4 +110,4 @@ Restore is hidden unless `ALLOW_RESTORE=1`. It replaces the whole database. Afte
 
 ## Environment
 
-See `.env.example`. Cloud extras: `REQUIRE_LOGIN`, `ALLOW_RESTORE`, `TZ`, `PUBLIC_URL`, `SESSION_SECRET`, `COOKIE_SECURE`, `DASHBOARD_DB=/data/dashboard.db`, `SYNC_INTERVAL_MIN=0`.
+See `.env.example`. Cloud extras: `REQUIRE_LOGIN`, `ALLOW_RESTORE`, `TZ`, `PUBLIC_URL`, `SESSION_SECRET`, `COOKIE_SECURE`, `DASHBOARD_DB=/data/dashboard.db`, `SYNC_INTERVAL_MIN=0`. Laptop only: `DASHBOARD_URL`, `DASHBOARD_PUSH_TOKEN`.

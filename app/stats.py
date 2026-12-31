@@ -44,6 +44,19 @@ def _enrich(activity: sqlite3.Row) -> dict:
     return a
 
 
+def possible_duplicates(activities: list[dict]) -> set[int]:
+    """Ids of manual runs that Garmin probably recorded too: same day, distance within 10% of a Garmin run.
+    Both count towards the week, so the page flags them. Nothing is removed or left out automatically."""
+    runs = [a for a in activities if a["category"] == "run"]
+    recorded = [a for a in runs if a["source"] != "manual"]
+    return {
+        m["id"]
+        for m in runs
+        if m["source"] == "manual"
+        and any(g["eff_day"] == m["eff_day"] and status_for(m["km"], g["km"])[0] == "on_track" for g in recorded)
+    }
+
+
 def _day_status(planned_km: float, run_km: float, d: date, today: date) -> str:
     if planned_km == 0:
         return "unplanned" if run_km > 0 else "rest"
