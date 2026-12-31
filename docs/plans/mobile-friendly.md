@@ -32,11 +32,14 @@ table also keep the 720 px desktop minimum width on phones, so they run off the 
 - **Scope:** new look on every page, plus shorter Week and Activities pages (tap to edit).
 - **Desktop:** no change.
 
+- **Race lines:** priority, name, date and days to go. Distance and goal time move off the phone dashboard for now;
+  they are on the Races page, one tap away. The list shows up to 4 upcoming races, as today.
+- **Today starts open** on the Week page, because today's session is the one most likely to change. Every other day,
+  and every activity, starts closed.
+
 Defaults chosen for you (say if you disagree):
 
-- A race line shows priority, name, date and days to go. **Distance and goal time move off the phone dashboard**;
-  they are on the Races page, one tap away. The list shows up to 4 upcoming races, as today.
-- All rows start closed, including today. Rows you opened stay open when the page reloads after a change.
+- Rows stay as you left them, open or closed, when the page reloads after a change.
 - Several rows can be open at once.
 
 ## Schema
@@ -70,8 +73,10 @@ None added and none changed in what they accept. Small additions to what is rend
 
 A phone-only `<button class="fold-btn show-sm" aria-expanded="false">` toggles `open` on the nearest `[data-fold]`
 element. The phone CSS hides the rest of a closed `[data-fold]`. One short script in `base.html` handles all of them
-and remembers open ones per page in `sessionStorage`. That matters because swapping days, "Counts as" and "Counts on"
-all reload the page.
+and remembers per page, in `sessionStorage`, which ones you opened **or closed**. That matters because swapping days,
+"Counts as" and "Counts on" all reload the page, and a today row you closed must not spring open again. The server
+renders the starting state (`open` and `aria-expanded="true"` on today's row); the remembered state wins over it.
+Today's row is keyed by its date, so tomorrow the new today starts open.
 
 - Fields stay in the same `<tr>` and are only hidden, so autosave (`hx-include="closest tr"`) is unaffected.
 - The button goes **inside the existing first cell**, not in a new one: `table.plan td:nth-child(4)` sets a desktop
@@ -102,7 +107,8 @@ all reload the page.
   empty, because the banner points to it.
 - Each day is one row: `Thu 31 · Tempo · 8 km`, a gym icon if planned, the status badge on the right, and the note
   underneath, cut to one line. Rest days are muted. Today keeps its tint.
-- Tap a day for the fields it has now: workout, km, note, gym, swap, and what was recorded.
+- Tap a day for the fields it has now: workout, km, note, gym, swap, and what was recorded. **Today is already open**
+  in the current week, including when it is a rest day or the week is empty. Other weeks have no today, so all closed.
 - An already-planned day behaves the same as an empty one; nothing is overwritten by opening or closing.
 
 ### Activities (and the activity list on the Week page)
@@ -128,7 +134,8 @@ all reload the page.
   is marked and one next week is not; past races are absent.
 - Dashboard: the chart switch and both canvases are there; one phase group is open; "Show 3 earlier weeks" is still in
   the page for desktop.
-- Week: seven day summaries, all closed; a planned day shows kind, km and note; an empty week has the template fold
+- Week: seven day summaries; in the current week only today's row is open (also when the week is empty), and in any
+  other week none are; a planned day shows kind, km and note; an empty week has the template fold
   open; a planned week has it closed.
 - Editing a day returns `day-line-<dow>` with the new kind and km, and Rest returns no distance.
 - Activities: summary shows name, km and the moved date when there is an override; untagged strength says "not
@@ -157,8 +164,8 @@ The live data is on Railway now, so use the local development copy, copied again
    (`document.documentElement.scrollWidth === innerWidth`).
 3. Dashboard: both races visible without sliding; tap one and Races opens. "This week" looks the same as before.
 4. Switch the chart to Cumulative and back: right size, race markers in place. Open and close a phase.
-5. Week: open Thursday, change the km, close it: the row and the summary show the new number. Swap two days: the page
-   reloads with the same rows open.
+5. Week: today is already open. Change its km and close it: the row and the summary show the new number. Open another
+   day and swap it: the page reloads with that day open and today still closed.
 6. Activities: tag an untagged strength session, then change "Counts as" on another: the row stays open after the
    reload.
 7. Repeat 3 to 5 in dark mode.
